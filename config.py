@@ -133,4 +133,5 @@ RECOGNITION_MONTH_ROLE_ID = int(os.getenv("RECOGNITION_MONTH_ROLE_ID"))
 
 LOA_CHANNEL_ID = int(os.getenv("LOA_CHANNEL_ID"))
 LOA_ROLE_ID = int(os.getenv("LOA_ROLE_ID"))
-LOA_IMAGE = os.getenv("LOA_IMAGE")
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+LOA_IMAGE = os.path.join(PROJECT_ROOT, os.getenv("LOA_IMAGE"))
