@@ -2048,7 +2048,9 @@ async def loa_command(interaction, razon: str, tiempo: str):
     embed.add_field(name="Razón", value=shorten_text(razon, 1000), inline=False)
     embed.add_field(name="⏳ Tiempo solicitado", value=format_remaining(seconds), inline=True)
     embed.set_footer(text="Un admin+ debe reaccionar con ✅ para aprobar o ❌ para rechazar.")
-    message = await channel.send(embed=embed)
+    image_name = os.path.basename(config.LOA_IMAGE)
+    embed.set_image(url="attachment://" + image_name)
+    message = await channel.send(embed=embed, file=discord.File(config.LOA_IMAGE))
     await message.add_reaction("✅")
     await message.add_reaction("❌")
     database.create_loa_request(
