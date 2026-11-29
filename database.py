@@ -100,6 +100,19 @@ def init_database():
         "end_at INTEGER, "
         "PRIMARY KEY (user_id, guild_id, role_id))"
     )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS loa_requests ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "message_id INTEGER, "
+        "user_id INTEGER, "
+        "guild_id INTEGER, "
+        "seconds INTEGER, "
+        "reason TEXT, "
+        "status TEXT, "
+        "decided_by INTEGER, "
+        "decided_at INTEGER, "
+        "created_at INTEGER)"
+    )
     connection.commit()
 
 
@@ -440,5 +453,34 @@ def delete_temp_role(user_id, guild_id, role_id):
     cursor.execute(
         "DELETE FROM temp_roles WHERE user_id = ? AND guild_id = ? AND role_id = ?",
         (user_id, guild_id, role_id),
+    )
+    connection.commit()
+
+
+def create_loa_request(message_id, user_id, guild_id, seconds, reason, created_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT INTO loa_requests (message_id, user_id, guild_id, seconds, reason, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (message_id, user_id, guild_id, seconds, reason, "pendiente", created_at),
+    )
+    connection.commit()
+    return cursor.lastrowid
+
+
+def get_loa_request_by_message(message_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT * FROM loa_requests WHERE message_id = ? ORDER BY id DESC",
+        (message_id,),
+    )
+    return cursor.fetchone()
+
+
+def set_loa_request_status(request_id, status, decided_by, decided_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE loa_requests SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?",
+        (status, decided_by, decided_at, request_id),
     )
     connection.commit()

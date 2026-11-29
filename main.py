@@ -50,6 +50,8 @@ RECOGNITION_TOP_LIMIT = 5
 WEEK_ROLE_SECONDS = 7 * 86400
 MONTH_ROLE_SECONDS = 30 * 86400
 
+MAX_LOA_SECONDS = 14 * 86400
+
 PASS_TEST_NAMES = {
     "si": "Sí",
     "no": "No",
@@ -216,6 +218,20 @@ def parse_duration(args):
         if unit == "m":
             total = total + amount * 60
     return total
+
+
+def is_valid_loa_duration(text):
+    if len(text) < 2:
+        return False
+    unit = text[-1].lower()
+    if unit != "d" and unit != "h" and unit != "m":
+        return False
+    number_text = text[:-1]
+    if number_text.isdigit() == False:
+        return False
+    if int(number_text) <= 0:
+        return False
+    return True
 
 
 def shorten_text(text, length):
@@ -1161,6 +1177,46 @@ async def handle_result_reaction(payload):
     await message.edit(content=message.content + approval_text)
 
 
+async def handle_loa_reaction(payload):
+    if payload.guild_id != config.STAFF_GUILD_ID:
+        return
+    if payload.user_id == bot.user.id:
+        return
+    emoji = str(payload.emoji)
+    if emoji != "✅" and emoji != "❌":
+        return
+    request = database.get_loa_request_by_message(payload.message_id)
+    if request is None:
+        return
+    if request["status"] != "pendiente":
+        return
+    normal_guild = get_normal_guild()
+    if normal_guild is None:
+        return
+    staff_member = normal_guild.get_member(payload.user_id)
+    if staff_member is None:
+        return
+    if is_admin(staff_member) == False:
+        return
+    channel = bot.get_channel(payload.channel_id)
+    if channel is None:
+        return
+    message = await channel.fetch_message(payload.message_id)
+    if emoji == "✅":
+        await give_temp_role(request["user_id"], request["guild_id"], config.LOA_ROLE_ID, request["seconds"])
+        database.set_loa_request_status(request["id"], "aprobado", payload.user_id, int(time.time()))
+        await message.edit(
+            content="✅ Aprobado por <@"
+            + str(payload.user_id)
+            + "> — LOA por "
+            + format_remaining(request["seconds"])
+            + "."
+        )
+        return
+    database.set_loa_request_status(request["id"], "rechazado", payload.user_id, int(time.time()))
+    await message.edit(content="❌ Rechazado por <@" + str(payload.user_id) + ">.")
+
+
 async def publish_bypass_result(interaction, session):
     ticket = database.get_open_ticket_by_channel(interaction.channel_id)
     guild = interaction.guild
@@ -1439,6 +1495,7 @@ async def on_interaction(interaction):
 @bot.event
 async def on_raw_reaction_add(payload):
     await handle_result_reaction(payload)
+    await handle_loa_reaction(payload)
 
 
 @bot.event
@@ -1965,6 +2022,46 @@ async def addrole_command(interaction, usuario: discord.Member, rol: discord.Rol
     )
 
 
+@bot.tree.command(name="loa", description="Pide un permiso de inactividad (LOA).")
+@discord.app_commands.guilds(discord.Object(id=config.STAFF_GUILD_ID))
+@discord.app_commands.describe(
+    razon="Razón de la inactividad",
+    tiempo="Duración del LOA: 7d, 12h, 30m (máximo 14d)",
+)
+async def loa_command(interaction, razon: str, tiempo: str):
+    if is_valid_loa_duration(tiempo) == False:
+        await send_ephemeral(
+            interaction,
+            "⚠️ Formato inválido. Escribí el tiempo como número + d, h o m. Ejemplo: `7d` en vez de `7 días`.",
+        )
+        return
+    seconds = parse_duration([tiempo])
+    if seconds > MAX_LOA_SECONDS:
+        await send_ephemeral(interaction, "⚠️ El tiempo máximo es de **14d**.")
+        return
+    channel = get_staff_channel(config.LOA_CHANNEL_ID)
+    if channel is None:
+        await send_ephemeral(interaction, "⚠️ No se encontró el canal de inactividad.")
+        return
+    embed = discord.Embed(title="⌛ Solicitud de LOA", color=discord.Color.orange())
+    embed.add_field(name="Staff", value=interaction.user.mention, inline=False)
+    embed.add_field(name="Razón", value=shorten_text(razon, 1000), inline=False)
+    embed.add_field(name="⏳ Tiempo solicitado", value=format_remaining(seconds), inline=True)
+    embed.set_footer(text="Un admin+ debe reaccionar con ✅ para aprobar o ❌ para rechazar.")
+    message = await channel.send(embed=embed)
+    await message.add_reaction("✅")
+    await message.add_reaction("❌")
+    database.create_loa_request(
+        message.id,
+        interaction.user.id,
+        config.STAFF_GUILD_ID,
+        seconds,
+        razon,
+        int(time.time()),
+    )
+    await send_ephemeral(interaction, "✅ Solicitud de LOA enviada al canal de inactividad.")
+
+
 async def send_activity_report(channel):
     guild = get_normal_guild()
     week_rows = database.get_activity_points_since(get_week_start())
@@ -1996,6 +2093,8 @@ async def run_weekly_inactivity_check():
             continue
         if database.is_activity_bypassed(member.id) == True:
             continue
+        if has_loa_role(member.id) == True:
+            continue
         points = 0
         if member.id in points_by_staff:
             points = points_by_staff[member.id]
@@ -2026,8 +2125,20 @@ def get_ranked_staff_points(since):
     return ranked
 
 
-async def give_recognition_role(user_id, role_id, seconds):
+def has_loa_role(user_id):
     guild = bot.get_guild(config.STAFF_GUILD_ID)
+    if guild is None:
+        return False
+    member = guild.get_member(user_id)
+    if member is None:
+        return False
+    if member.get_role(config.LOA_ROLE_ID) is None:
+        return False
+    return True
+
+
+async def give_temp_role(user_id, guild_id, role_id, seconds):
+    guild = bot.get_guild(guild_id)
     if guild is None:
         return
     role = guild.get_role(role_id)
@@ -2041,6 +2152,10 @@ async def give_recognition_role(user_id, role_id, seconds):
     end_at = int(time.time()) + seconds
     database.set_temp_role(user_id, guild.id, role_id, end_at)
     asyncio.create_task(expire_temp_role(user_id, guild.id, role_id, seconds, end_at))
+
+
+async def give_recognition_role(user_id, role_id, seconds):
+    await give_temp_role(user_id, config.STAFF_GUILD_ID, role_id, seconds)
 
 
 async def send_recognition_embed(title, ranked, winner_count, role_id, seconds):
