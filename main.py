@@ -46,6 +46,10 @@ MAX_STRIKES = 3
 WARNS_PER_STRIKE = 5
 MIN_WEEKLY_POINTS = 5
 
+RECOGNITION_TOP_LIMIT = 5
+WEEK_ROLE_SECONDS = 7 * 86400
+MONTH_ROLE_SECONDS = 30 * 86400
+
 PASS_TEST_NAMES = {
     "si": "Sí",
     "no": "No",
@@ -128,20 +132,15 @@ def can_manage_normal_points(user):
     return can_manage_points(member)
 
 
-async def member_autocomplete(interaction, current):
-    guild = get_normal_guild()
-    if guild is None:
-        return []
-    choices = []
-    current_lower = current.lower()
-    for member in guild.members:
-        if current_lower in member.name.lower():
-            choices.append(discord.app_commands.Choice(name=member.name, value=str(member.id)))
-        elif current_lower in member.display_name.lower():
-            choices.append(discord.app_commands.Choice(name=member.name, value=str(member.id)))
-        if len(choices) == 25:
-            break
-    return choices
+def is_head_admin_plus(member):
+    return has_any_role(member, config.HEAD_ADMIN_ROLE_IDS)
+
+
+def is_normal_head_admin_plus(user):
+    member = get_normal_member(user.id)
+    if member is None:
+        return False
+    return is_head_admin_plus(member)
 
 
 def get_normal_guild():
@@ -468,7 +467,7 @@ def build_bypasstop_embed(guild, author_id):
     return embed
 
 
-def build_ticket_embed(user_id, user_name, difficulty, claimed_by_id, os_name=None, modified=None):
+def build_ticket_embed(user_id, user_name, difficulty, os_name=None, modified=None):
     difficulty_name = DIFFICULTY_NAMES[difficulty]
     embed = discord.Embed(
         title="Ticket " + difficulty_name + " de " + user_name,
@@ -484,10 +483,6 @@ def build_ticket_embed(user_id, user_name, difficulty, claimed_by_id, os_name=No
         embed.add_field(name="💻 Sistema", value=OS_NAMES[os_name], inline=True)
     if modified is not None:
         embed.add_field(name="🛠 Modificado", value=MODIFIED_NAMES[modified], inline=True)
-    if claimed_by_id is None:
-        embed.add_field(name="Reclamado por", value="Nadie (libre)", inline=False)
-    else:
-        embed.add_field(name="Reclamado por", value="<@" + str(claimed_by_id) + ">", inline=False)
     return embed
 
 
@@ -506,20 +501,13 @@ def build_reminder_embed(thumbnail_name, channel_id):
     return embed
 
 
-def build_ticket_view(claim_disabled):
+def build_ticket_view():
     view = discord.ui.View(timeout=None)
-    claim_button = discord.ui.Button(
-        label="Claim Ticket",
-        style=discord.ButtonStyle.primary,
-        custom_id="claim_ticket_button",
-        disabled=claim_disabled,
-    )
     close_button = discord.ui.Button(
         label="Close Ticket",
         style=discord.ButtonStyle.danger,
         custom_id="close_ticket_button",
     )
-    view.add_item(claim_button)
     view.add_item(close_button)
     return view
 
@@ -698,6 +686,7 @@ LOG_TITLES = {
     "Puntos bypass restados": ("➖", discord.Color.orange()),
     "Puntos SS sumados": ("➕", discord.Color.orange()),
     "Puntos SS restados": ("➖", discord.Color.orange()),
+    "Rol temporal dado": ("🎭", discord.Color.purple()),
 }
 
 
@@ -727,15 +716,6 @@ async def send_transcript(channel, ticket, closed_by_id):
     embed.add_field(name="Cerrado por", value="<@" + str(closed_by_id) + ">", inline=True)
     embed.add_field(name="Mensajes", value=str(len(messages)), inline=True)
     await staff_channel.send(embed=embed, file=file)
-
-
-async def get_ticket_message(channel):
-    async for message in channel.history(limit=100):
-        if len(message.embeds) > 0:
-            if message.embeds[0].title is not None:
-                if message.embeds[0].title.startswith("Ticket "):
-                    return message
-    return None
 
 
 async def get_setup_message(channel):
@@ -794,6 +774,35 @@ async def restore_cooldowns():
             await expire_cooldown(row["user_id"], 0, row["cooldown_end"])
 
 
+async def expire_temp_role(user_id, guild_id, role_id, seconds, end_at):
+    await asyncio.sleep(seconds)
+    row = database.get_temp_role(user_id, guild_id, role_id)
+    if row is None:
+        return
+    if row["end_at"] != end_at:
+        return
+    guild = bot.get_guild(guild_id)
+    if guild is not None:
+        member = guild.get_member(user_id)
+        if member is not None:
+            if member.get_role(role_id) is not None:
+                await member.remove_roles(guild.get_role(role_id))
+    database.delete_temp_role(user_id, guild_id, role_id)
+
+
+async def restore_temp_roles():
+    now = int(time.time())
+    rows = database.get_all_temp_roles()
+    for row in rows:
+        remaining = row["end_at"] - now
+        if remaining > 0:
+            asyncio.create_task(
+                expire_temp_role(row["user_id"], row["guild_id"], row["role_id"], remaining, row["end_at"])
+            )
+        else:
+            await expire_temp_role(row["user_id"], row["guild_id"], row["role_id"], 0, row["end_at"])
+
+
 async def handle_ss_request(interaction):
     member = interaction.user
     guild = interaction.guild
@@ -827,8 +836,8 @@ async def handle_ss_request(interaction):
     database.create_ticket(member.id, channel.id, difficulty, now)
     await channel.send(
         content="<@&" + str(config.STAFF_ROLE_ID) + ">",
-        embed=build_ticket_embed(member.id, member.name, difficulty, None),
-        view=build_ticket_view(False),
+        embed=build_ticket_embed(member.id, member.name, difficulty),
+        view=build_ticket_view(),
         allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True),
     )
     await interaction.followup.send(
@@ -927,8 +936,8 @@ async def create_bypass_ticket(interaction, member, os_name, modified):
     database.create_ticket(member.id, channel.id, "bypass", now, os_name, modified)
     await channel.send(
         content="<@&" + str(config.STAFF_ROLE_ID) + ">",
-        embed=build_ticket_embed(member.id, member.name, "bypass", None, os_name, modified),
-        view=build_ticket_view(False),
+        embed=build_ticket_embed(member.id, member.name, "bypass", os_name, modified),
+        view=build_ticket_view(),
         allowed_mentions=discord.AllowedMentions(everyone=False, roles=True, users=True),
     )
     await interaction.followup.send(
@@ -940,52 +949,6 @@ async def create_bypass_ticket(interaction, member, os_name, modified):
         member.id,
         "Ticket creado",
         "**Dificultad:** Bypass\n**Sistema:** " + OS_NAMES[os_name] + "\n**Modificado:** " + MODIFIED_NAMES[modified],
-    )
-
-
-async def handle_claim(interaction):
-    member = interaction.user
-    if is_staff(member) == False:
-        await interaction.response.send_message(
-            "🚫 No estás autorizado para reclamar tickets.",
-            ephemeral=True,
-        )
-        return
-    ticket = database.get_open_ticket_by_channel(interaction.channel_id)
-    if ticket is None:
-        await interaction.response.send_message("Este canal no es un ticket abierto.", ephemeral=True)
-        return
-    if ticket["claimed_by"] is not None:
-        await interaction.response.send_message(
-            "⚠️ Este ticket ya fue reclamado por <@" + str(ticket["claimed_by"]) + ">.",
-            ephemeral=True,
-        )
-        return
-    now = int(time.time())
-    points = DIFFICULTY_POINTS[ticket["difficulty"]]
-    database.claim_ticket(ticket["id"], member.id, now)
-    database.add_activity(member.id, ticket["id"], ticket["difficulty"], points, now)
-    await interaction.response.send_message(
-        "✅ Ticket reclamado por " + member.mention + ". Puntos ganados: **" + str(points) + "**."
-    )
-    creator = await bot.fetch_user(ticket["user_id"])
-    ticket_message = await get_ticket_message(interaction.channel)
-    await ticket_message.edit(
-        embed=build_ticket_embed(
-            ticket["user_id"],
-            creator.name,
-            ticket["difficulty"],
-            member.id,
-            ticket["os_name"],
-            ticket["modified"],
-        ),
-        view=build_ticket_view(True),
-    )
-    await send_log(
-        interaction.channel.mention,
-        ticket["user_id"],
-        "Ticket reclamado",
-        "**Staff:** <@" + str(member.id) + ">\n**Puntos sumados:** " + str(points),
     )
 
 
@@ -1105,6 +1068,8 @@ async def publish_result(interaction, session):
         new_level_name,
         int(time.time()),
     )
+    points = DIFFICULTY_POINTS[ticket["difficulty"]]
+    database.add_activity(session["tester_id"], ticket["id"], ticket["difficulty"], points, int(time.time()))
     await send_log(
         channel.mention,
         ticket["user_id"],
@@ -1112,6 +1077,7 @@ async def publish_result(interaction, session):
         "**Staff:** <@" + str(interaction.user.id) + ">\n"
         "**Dificultad:** " + DIFFICULTY_NAMES[ticket["difficulty"]] + "\n"
         "**Pasa la test:** " + PASS_TEST_NAMES[session["pass_test"]] + "\n"
+        "**Puntos sumados:** " + str(points) + "\n"
         "**Estado:** Pendiente de aprobación",
     )
     seconds = get_result_cooldown_seconds(member)
@@ -1217,13 +1183,16 @@ async def publish_bypass_result(interaction, session):
         ephemeral=True,
     )
     await results_channel.send(content=text, files=proof_files)
+    points = DIFFICULTY_POINTS["bypass"]
+    database.add_activity(interaction.user.id, ticket["id"], "bypass", points, int(time.time()))
     await send_log(
         channel.mention,
         ticket["user_id"],
         "Resultado bypass publicado",
         "**Staff:** <@" + str(interaction.user.id) + ">\n"
         "**Bypassed:** " + PASS_TEST_NAMES[session["bypassed"]] + "\n"
-        "**Usuario anónimo:** " + ("Sí" if session["anonymous_user"] == "si" else "No"),
+        "**Usuario anónimo:** " + ("Sí" if session["anonymous_user"] == "si" else "No") + "\n"
+        "**Puntos sumados:** " + str(points),
     )
     if session["bypassed"] == "si":
         database.add_bypass_point(ticket["user_id"])
@@ -1446,8 +1415,6 @@ async def on_interaction(interaction):
         await handle_ss_request(interaction)
     if custom_id == "bypass_request_button":
         await handle_bypass_request(interaction)
-    if custom_id == "claim_ticket_button":
-        await handle_claim(interaction)
     if custom_id == "close_ticket_button":
         await handle_close_button(interaction)
     if custom_id.startswith("finish_result_"):
@@ -1484,6 +1451,7 @@ async def on_ready():
         return
     cooldowns_restored = True
     await restore_cooldowns()
+    await restore_temp_roles()
     daily_activity_task.start()
     weekly_activity_task.start()
     monthly_activity_task.start()
@@ -1541,15 +1509,11 @@ async def setupbypass_command(interaction):
 @bot.tree.command(name="bypassban", description="Banea a un usuario de abrir tickets de bypass.")
 @discord.app_commands.guilds(*COMMAND_GUILDS)
 @discord.app_commands.describe(usuario="Usuario a banear de los tickets de bypass")
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def bypassban_command(interaction, usuario: str):
+async def bypassban_command(interaction, usuario: discord.Member):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     if database.is_bypass_banned(user_id) == True:
         await send_ephemeral(interaction, "⚠️ Ese usuario ya está baneado de los tickets de bypass.")
         return
@@ -1560,15 +1524,11 @@ async def bypassban_command(interaction, usuario: str):
 @bot.tree.command(name="bypassunban", description="Quita el ban de bypass a un usuario.")
 @discord.app_commands.guilds(*COMMAND_GUILDS)
 @discord.app_commands.describe(usuario="Usuario al que se le quita el ban de bypass")
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def bypassunban_command(interaction, usuario: str):
+async def bypassunban_command(interaction, usuario: discord.Member):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     if database.is_bypass_banned(user_id) == False:
         await send_ephemeral(interaction, "⚠️ Ese usuario no está baneado de los tickets de bypass.")
         return
@@ -1601,21 +1561,17 @@ async def bypasstop_command(interaction):
         discord.app_commands.Choice(name="remove", value="remove"),
     ],
 )
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def points_command(interaction, tipo: str, accion: str, usuario: str, cantidad: int):
+async def points_command(interaction, tipo: str, accion: str, usuario: discord.Member, cantidad: int):
     if can_manage_normal_points(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
-        return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
         return
     if cantidad <= 0:
         await send_ephemeral(interaction, "⚠️ La cantidad de puntos debe ser mayor a 0.")
         return
     if tipo == "bypass":
-        await handle_points_bypass(interaction, int(usuario), cantidad, accion)
+        await handle_points_bypass(interaction, usuario.id, cantidad, accion)
         return
-    await handle_points_ss(interaction, int(usuario), cantidad, accion)
+    await handle_points_ss(interaction, usuario.id, cantidad, accion)
 
 
 async def handle_points_bypass(interaction, user_id, amount, action):
@@ -1713,10 +1669,11 @@ async def save_result_proofs(interaction, ticket, proofs):
             "kind": "bypass",
         }
         await send_ephemeral(interaction, "✅ Pruebas registradas.")
-        await channel.send(
+        await interaction.followup.send(
             content="📎 **Pruebas subidas:** fotos de las pruebas\n<@" + str(interaction.user.id) + ">",
             files=proof_files,
             view=build_bypass_proofs_view(channel.id),
+            ephemeral=True,
         )
         await send_log(
             channel.mention,
@@ -1735,16 +1692,18 @@ async def save_result_proofs(interaction, ticket, proofs):
     }
     if len(proofs) == 0:
         await send_ephemeral(interaction, "✅ Test registrado sin pruebas.")
-        await channel.send(
+        await interaction.followup.send(
             content="🧪 **Test registrado sin pruebas**\n<@" + str(interaction.user.id) + ">",
             view=build_result_proofs_view(channel.id),
+            ephemeral=True,
         )
     else:
         await send_ephemeral(interaction, "✅ Pruebas registradas.")
-        await channel.send(
+        await interaction.followup.send(
             content="📎 **Pruebas subidas:** fotos de las pruebas\n<@" + str(interaction.user.id) + ">",
             files=proof_files,
             view=build_result_proofs_view(channel.id),
+            ephemeral=True,
         )
     await send_log(
         channel.mention,
@@ -1801,49 +1760,6 @@ async def result_command(interaction):
     await interaction.response.send_modal(ResultProofsForm(ticket))
 
 
-@bot.tree.command(name="unclaim", description="Retira el claim del ticket actual.")
-@discord.app_commands.guilds(*COMMAND_GUILDS)
-async def unclaim_command(interaction):
-    if is_normal_staff(interaction.user) == False:
-        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
-        return
-    ticket = database.get_open_ticket_by_channel(interaction.channel.id)
-    if ticket is None:
-        await send_ephemeral(interaction, "Este canal no es un ticket abierto.")
-        return
-    if ticket["claimed_by"] is None:
-        await send_ephemeral(interaction, "⚠️ Este ticket no tiene un claim activo.")
-        return
-    old_claim = ticket["claimed_by"]
-    points = DIFFICULTY_POINTS[ticket["difficulty"]]
-    database.unclaim_ticket(ticket["id"])
-    database.remove_activity(ticket["id"])
-    creator = await bot.fetch_user(ticket["user_id"])
-    ticket_message = await get_ticket_message(interaction.channel)
-    await ticket_message.edit(
-        embed=build_ticket_embed(
-            ticket["user_id"],
-            creator.name,
-            ticket["difficulty"],
-            None,
-            ticket["os_name"],
-            ticket["modified"],
-        ),
-        view=build_ticket_view(False),
-    )
-    await interaction.response.send_message(
-        "✅ Claim retirado a <@" + str(old_claim) + ">. Puntos restados: **" + str(points) + "**."
-    )
-    await send_log(
-        interaction.channel.mention,
-        ticket["user_id"],
-        "Ticket unclameado",
-        "**Staff que reclamó:** <@" + str(old_claim) + ">\n"
-        "**Staff que ejecutó el unclaim:** <@" + str(interaction.user.id) + ">\n"
-        "**Puntos restados:** " + str(points),
-    )
-
-
 @bot.tree.command(name="remember", description="Envía un recordatorio por MD al creador del ticket.")
 @discord.app_commands.guilds(*COMMAND_GUILDS)
 async def remember_command(interaction):
@@ -1864,15 +1780,11 @@ async def remember_command(interaction):
 @bot.tree.command(name="cooldown", description="Muestra el cooldown de un usuario.")
 @discord.app_commands.guilds(*COMMAND_GUILDS)
 @discord.app_commands.describe(usuario="Usuario a consultar (por defecto sos vos)")
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def cooldown_command(interaction, usuario: str = None):
+async def cooldown_command(interaction, usuario: discord.Member = None):
     if usuario is None:
         user_id = interaction.user.id
     else:
-        if usuario.isdigit() == False:
-            await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-            return
-        user_id = int(usuario)
+        user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         embed = discord.Embed(title="Cooldown", description="No se encontró ese usuario en el servidor.", color=discord.Color.purple())
@@ -1896,15 +1808,11 @@ async def cooldown_command(interaction, usuario: str = None):
 @bot.tree.command(name="removecooldown", description="Quita el cooldown de un usuario.")
 @discord.app_commands.guilds(*COMMAND_GUILDS)
 @discord.app_commands.describe(usuario="Usuario al que se le quita el cooldown")
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def removecooldown_command(interaction, usuario: str):
+async def removecooldown_command(interaction, usuario: discord.Member):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         embed = discord.Embed(title="Quitar cooldown", description="No se encontró ese usuario en el servidor.", color=discord.Color.purple())
@@ -1941,15 +1849,11 @@ async def removecooldown_command(interaction, usuario: str):
     usuario="Usuario al que se le aplica el cooldown",
     duracion="Duración del cooldown: 7d, 12h, 30m",
 )
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def addcooldown_command(interaction, usuario: str, duracion: str):
+async def addcooldown_command(interaction, usuario: discord.Member, duracion: str):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         embed = discord.Embed(title="Aplicar cooldown", description="No se encontró ese usuario en el servidor.", color=discord.Color.purple())
@@ -1976,6 +1880,42 @@ async def addcooldown_command(interaction, usuario: str, duracion: str):
         user_id,
         "Cooldown aplicado",
         "**Staff:** <@" + str(interaction.user.id) + ">\n**Duración:** " + format_remaining(seconds),
+    )
+
+
+@bot.tree.command(name="addrole", description="Da un rol temporal a un usuario.")
+@discord.app_commands.guilds(*COMMAND_GUILDS)
+@discord.app_commands.describe(
+    usuario="Usuario que recibe el rol",
+    rol="Rol que se le da",
+    duracion="Duración del rol: 7d, 12h, 30m",
+)
+async def addrole_command(interaction, usuario: discord.Member, rol: discord.Role, duracion: str):
+    if is_normal_head_admin_plus(interaction.user) == False:
+        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
+        return
+    seconds = parse_duration(duracion.split())
+    if seconds <= 0:
+        await send_ephemeral(interaction, "La duración no es válida. Usá formatos como `7d`, `12h` o `30m`.")
+        return
+    end_at = int(time.time()) + seconds
+    await usuario.add_roles(rol)
+    database.set_temp_role(usuario.id, interaction.guild_id, rol.id, end_at)
+    asyncio.create_task(expire_temp_role(usuario.id, interaction.guild_id, rol.id, seconds, end_at))
+    embed = discord.Embed(title="Rol temporal", color=discord.Color.purple())
+    embed.set_thumbnail(url=usuario.display_avatar.url)
+    embed.add_field(name="Usuario", value=usuario.mention, inline=False)
+    embed.add_field(name="Rol", value=rol.mention, inline=False)
+    embed.add_field(name="⏳ Duración", value=format_remaining(seconds), inline=True)
+    embed.add_field(name="📅 Termina", value=format_date(end_at), inline=True)
+    await send_ephemeral(interaction, embed=embed)
+    await send_log(
+        "Ninguno",
+        usuario.id,
+        "Rol temporal dado",
+        "**Staff:** <@" + str(interaction.user.id) + ">\n"
+        "**Rol:** " + rol.name + "\n"
+        "**Duración:** " + format_remaining(seconds),
     )
 
 
@@ -2021,6 +1961,102 @@ async def run_weekly_inactivity_check():
             )
 
 
+def get_ranked_staff_points(since):
+    guild = get_normal_guild()
+    if guild is None:
+        return []
+    rows = database.get_activity_points_since(since)
+    ranked = []
+    for row in rows:
+        if row["total"] <= 0:
+            continue
+        member = guild.get_member(row["staff_id"])
+        if member is None:
+            continue
+        if is_staff(member) == False:
+            continue
+        ranked.append((member.id, row["total"]))
+    ranked.sort(key=itemgetter(1), reverse=True)
+    return ranked
+
+
+async def give_recognition_role(user_id, role_id, seconds):
+    guild = bot.get_guild(config.STAFF_GUILD_ID)
+    if guild is None:
+        return
+    role = guild.get_role(role_id)
+    if role is None:
+        return
+    member = guild.get_member(user_id)
+    if member is None:
+        return
+    if member.get_role(role_id) is None:
+        await member.add_roles(role)
+    end_at = int(time.time()) + seconds
+    database.set_temp_role(user_id, guild.id, role_id, end_at)
+    asyncio.create_task(expire_temp_role(user_id, guild.id, role_id, seconds, end_at))
+
+
+async def send_recognition_embed(title, ranked, winner_count, role_id, seconds):
+    channel = get_staff_channel(config.RECOGNITION_CHANNEL_ID)
+    if channel is None:
+        return
+    guild = bot.get_guild(config.STAFF_GUILD_ID)
+    role = None
+    if guild is not None:
+        role = guild.get_role(role_id)
+    lines = []
+    position = 0
+    for entry in ranked:
+        if position >= RECOGNITION_TOP_LIMIT:
+            break
+        position = position + 1
+        name = "<@" + str(entry[0]) + ">"
+        if guild is not None:
+            member = guild.get_member(entry[0])
+            if member is not None:
+                name = member.display_name
+        role_text = "Sin rol"
+        if position <= winner_count:
+            if role is not None:
+                role_text = role.mention + " (" + format_remaining(seconds) + ")"
+        lines.append("#" + str(position) + " " + name + " — " + str(entry[1]) + " puntos — " + role_text)
+    embed = discord.Embed(title=title, description="\n".join(lines), color=discord.Color.gold())
+    await channel.send(embed=embed)
+
+
+async def run_weekly_recognition():
+    ranked = get_ranked_staff_points(get_week_start())
+    if len(ranked) == 0:
+        return
+    winners = ranked[:1]
+    for entry in winners:
+        await give_recognition_role(entry[0], config.RECOGNITION_WEEK_ROLE_ID, WEEK_ROLE_SECONDS)
+    await send_recognition_embed(
+        "🏆 Staff de la semana",
+        ranked,
+        1,
+        config.RECOGNITION_WEEK_ROLE_ID,
+        WEEK_ROLE_SECONDS,
+    )
+
+
+async def run_monthly_recognition():
+    ranked = get_ranked_staff_points(get_month_start())
+    if len(ranked) == 0:
+        return
+    winners = ranked[:3]
+    for entry in winners:
+        await give_recognition_role(entry[0], config.RECOGNITION_MONTH_ROLE_ID, MONTH_ROLE_SECONDS)
+    await send_recognition_embed(
+        "🏆 Staff del mes",
+        ranked,
+        3,
+        config.RECOGNITION_MONTH_ROLE_ID,
+        MONTH_ROLE_SECONDS,
+    )
+
+
 @tasks.loop(time=ACTIVITY_SCHEDULE)
 async def weekly_activity_task():
     now = datetime.now(timezone.utc)
@@ -2034,6 +2070,7 @@ async def weekly_activity_task():
         embeds = build_single_activity_embeds("Actividad semanal final", "📅 Semanal", members, rows)
         await send_activity_embeds(channel, embeds)
     await run_weekly_inactivity_check()
+    await run_weekly_recognition()
 
 
 @tasks.loop(time=ACTIVITY_SCHEDULE)
@@ -2042,6 +2079,7 @@ async def monthly_activity_task():
     tomorrow = now + timedelta(days=1)
     if tomorrow.month == now.month:
         return
+    await run_monthly_recognition()
     channel = get_staff_channel(config.MONTHLY_ACTIVITY_CHANNEL_ID)
     if channel is None:
         return
@@ -2088,18 +2126,14 @@ async def clear_command(interaction, numero: int):
     cantidad="Cantidad de warns a sumar",
     razon="Razón del warn",
 )
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def warn_command(interaction, usuario: str, cantidad: int, razon: str):
+async def warn_command(interaction, usuario: discord.Member, cantidad: int, razon: str):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
-        return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
         return
     if cantidad <= 0:
         await send_ephemeral(interaction, "⚠️ La cantidad de warns debe ser mayor a 0.")
         return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         await send_ephemeral(interaction, "⚠️ No se encontró ese usuario en el servidor.")
@@ -2119,15 +2153,11 @@ async def warn_command(interaction, usuario: str, cantidad: int, razon: str):
     usuario="Staff al que se le suma el strike",
     razon="Razón del strike",
 )
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def strike_command(interaction, usuario: str, razon: str):
+async def strike_command(interaction, usuario: discord.Member, razon: str):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         await send_ephemeral(interaction, "⚠️ No se encontró ese usuario en el servidor.")
@@ -2148,18 +2178,14 @@ async def strike_command(interaction, usuario: str, razon: str):
     usuario="Staff al que se le quitan los strikes",
     cantidad="Cantidad de strikes a quitar",
 )
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def strikeremove_command(interaction, usuario: str, cantidad: int):
+async def strikeremove_command(interaction, usuario: discord.Member, cantidad: int):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
-        return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
         return
     if cantidad <= 0:
         await send_ephemeral(interaction, "⚠️ La cantidad tiene que ser mayor a 0.")
         return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         await send_ephemeral(interaction, "⚠️ No se encontró ese usuario en el servidor.")
@@ -2195,15 +2221,11 @@ bypass_activity_group = discord.app_commands.Group(
 
 @bypass_activity_group.command(name="add", description="Excluye a un staff de los strikes por inactividad.")
 @discord.app_commands.describe(usuario="Staff a excluir")
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def bypass_activity_add(interaction, usuario: str):
+async def bypass_activity_add(interaction, usuario: discord.Member):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         await send_ephemeral(interaction, "⚠️ No se encontró ese usuario en el servidor.")
@@ -2216,15 +2238,11 @@ async def bypass_activity_add(interaction, usuario: str):
 
 @bypass_activity_group.command(name="remove", description="Vuelve a incluir a un staff en los strikes por inactividad.")
 @discord.app_commands.describe(usuario="Staff a incluir de nuevo")
-@discord.app_commands.autocomplete(usuario=member_autocomplete)
-async def bypass_activity_remove(interaction, usuario: str):
+async def bypass_activity_remove(interaction, usuario: discord.Member):
     if is_normal_admin(interaction.user) == False:
         await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
         return
-    if usuario.isdigit() == False:
-        await send_ephemeral(interaction, "⚠️ Elegí un usuario de la lista.")
-        return
-    user_id = int(usuario)
+    user_id = usuario.id
     member = get_normal_member(user_id)
     if member is None:
         await send_ephemeral(interaction, "⚠️ No se encontró ese usuario en el servidor.")

@@ -14,9 +14,7 @@ def init_database():
         "difficulty TEXT, "
         "created_at INTEGER, "
         "closed_at INTEGER, "
-        "closed_by INTEGER, "
-        "claimed_by INTEGER, "
-        "claimed_at INTEGER)"
+        "closed_by INTEGER)"
     )
     cursor.execute("PRAGMA table_info(tickets)")
     ticket_columns = []
@@ -94,6 +92,14 @@ def init_database():
         "CREATE TABLE IF NOT EXISTS activity_bypass ("
         "user_id INTEGER PRIMARY KEY)"
     )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS temp_roles ("
+        "user_id INTEGER, "
+        "guild_id INTEGER, "
+        "role_id INTEGER, "
+        "end_at INTEGER, "
+        "PRIMARY KEY (user_id, guild_id, role_id))"
+    )
     connection.commit()
 
 
@@ -135,24 +141,6 @@ def get_open_ticket_by_channel(channel_id):
     return cursor.fetchone()
 
 
-def claim_ticket(ticket_id, staff_id, claimed_at):
-    cursor = connection.cursor()
-    cursor.execute(
-        "UPDATE tickets SET claimed_by = ?, claimed_at = ? WHERE id = ?",
-        (staff_id, claimed_at, ticket_id),
-    )
-    connection.commit()
-
-
-def unclaim_ticket(ticket_id):
-    cursor = connection.cursor()
-    cursor.execute(
-        "UPDATE tickets SET claimed_by = NULL, claimed_at = NULL WHERE id = ?",
-        (ticket_id,),
-    )
-    connection.commit()
-
-
 def close_ticket(ticket_id, staff_id, closed_at):
     cursor = connection.cursor()
     cursor.execute(
@@ -178,15 +166,6 @@ def add_activity_adjustment(staff_id, points, created_at):
         "INSERT INTO activity (staff_id, ticket_id, difficulty, points, created_at, removed) "
         "VALUES (?, NULL, ?, ?, ?, 0)",
         (staff_id, "manual", points, created_at),
-    )
-    connection.commit()
-
-
-def remove_activity(ticket_id):
-    cursor = connection.cursor()
-    cursor.execute(
-        "UPDATE activity SET removed = 1 WHERE ticket_id = ? AND removed = 0",
-        (ticket_id,),
     )
     connection.commit()
 
@@ -430,3 +409,36 @@ def get_activity_bypass_list():
     cursor = connection.cursor()
     cursor.execute("SELECT user_id FROM activity_bypass ORDER BY user_id ASC")
     return cursor.fetchall()
+
+
+def set_temp_role(user_id, guild_id, role_id, end_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT OR REPLACE INTO temp_roles (user_id, guild_id, role_id, end_at) VALUES (?, ?, ?, ?)",
+        (user_id, guild_id, role_id, end_at),
+    )
+    connection.commit()
+
+
+def get_temp_role(user_id, guild_id, role_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT * FROM temp_roles WHERE user_id = ? AND guild_id = ? AND role_id = ?",
+        (user_id, guild_id, role_id),
+    )
+    return cursor.fetchone()
+
+
+def get_all_temp_roles():
+    cursor = connection.cursor()
+    cursor.execute("SELECT * FROM temp_roles")
+    return cursor.fetchall()
+
+
+def delete_temp_role(user_id, guild_id, role_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "DELETE FROM temp_roles WHERE user_id = ? AND guild_id = ? AND role_id = ?",
+        (user_id, guild_id, role_id),
+    )
+    connection.commit()
