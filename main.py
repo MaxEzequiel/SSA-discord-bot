@@ -17,7 +17,7 @@ intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
 
-bot = commands.Bot(command_prefix=commands.when_mentioned, intents=intents)
+bot = commands.Bot(command_prefix=["!", commands.when_mentioned], intents=intents)
 
 COMMAND_GUILDS = [
     discord.Object(id=config.GUILD_ID),
@@ -74,6 +74,8 @@ MODIFIED_NAMES = {
 }
 
 result_sessions = {}
+
+pending_proofs = {}
 
 ACTIVITY_SCHEDULE = day_time(hour=config.ACTIVITY_HOUR, minute=config.ACTIVITY_MINUTE)
 
@@ -512,7 +514,7 @@ def build_ticket_view():
     return view
 
 
-def build_result_text(ticket, tester_id, difficulty, cheat, bypass_text, encontro, notas, cosas_encontradas, razonamiento, puntaje, pass_test_name):
+def build_result_text(ticket, tester_id, difficulty, cheat, bypass_text, encontro, notas, cosas_encontradas, razonamiento, puntaje, pass_test_name, demote_text):
     difficulty_name = DIFFICULTY_NAMES[difficulty]
     timestamp = "<t:" + str(int(time.time())) + ">"
     text = (
@@ -521,7 +523,8 @@ def build_result_text(ticket, tester_id, difficulty, cheat, bypass_text, encontr
         "- Tester: <@" + str(tester_id) + ">\n"
         "- Apply: " + difficulty_name + "\n"
         "- Puntaje: " + shorten_text(puntaje, 50) + "\n"
-        "- Pasa la test: " + pass_test_name + "\n\n"
+        "- Pasa la test: " + pass_test_name + "\n"
+        "- Demote: " + demote_text + "\n\n"
         "- **Cheat:**\n" + shorten_text(quote_text(cheat), 250) + "\n\n"
         "- **Bypass:**\n" + shorten_text(quote_text(bypass_text), 250) + "\n\n"
         "- **Encontró:**\n" + shorten_text(encontro, 100) + "\n\n"
@@ -678,6 +681,7 @@ LOG_TITLES = {
     "Ticket cerrado": ("🔒", discord.Color.purple()),
     "Pruebas SS subidas": ("📎", discord.Color.blue()),
     "Pruebas bypass subidas": ("📎", discord.Color.blue()),
+    "Pruebas guardadas": ("📎", discord.Color.blue()),
     "Resultado SS publicado": ("📝", discord.Color.green()),
     "Resultado bypass publicado": ("📝", discord.Color.green()),
     "Cooldown aplicado": ("⏳", discord.Color.purple()),
@@ -966,6 +970,7 @@ async def handle_close_button(interaction):
         return
     now = int(time.time())
     database.close_ticket(ticket["id"], member.id, now)
+    pending_proofs.pop(interaction.channel_id, None)
     creator = interaction.guild.get_member(ticket["user_id"])
     if creator is not None:
         await remove_cooldown_role(creator)
@@ -1003,6 +1008,7 @@ async def close_ticket_with_cooldown(guild, channel, ticket, member, staff_id, s
         + format_remaining(seconds) + ". El canal se borrará en unos segundos."
     )
     result_sessions.pop(channel.id, None)
+    pending_proofs.pop(channel.id, None)
     await asyncio.sleep(3)
     await channel.delete()
 
@@ -1029,6 +1035,10 @@ async def publish_result(interaction, session):
         return
     current_level_name = get_test_level_name(get_highest_test_role_id(member))
     new_level_name = get_new_test_level_name(current_level_name, session)
+    demote_text = "No"
+    if "downgrade" in session:
+        if session["downgrade"] == "si":
+            demote_text = "Sí"
     text = build_result_text(
         ticket,
         session["tester_id"],
@@ -1041,6 +1051,7 @@ async def publish_result(interaction, session):
         session["razonamiento"],
         session["puntaje"],
         PASS_TEST_NAMES[session["pass_test"]],
+        demote_text,
     )
     await interaction.response.send_message(
         "✅ Resultado publicado. Queda pendiente la aprobación de un admin o superior.",
@@ -1715,6 +1726,34 @@ async def save_result_proofs(interaction, ticket, proofs):
     )
 
 
+@bot.command(name="pruebas")
+async def pruebas_command(ctx):
+    if is_normal_staff(ctx.author) == False:
+        await ctx.send("🚫 No estás autorizado para usar este comando.")
+        return
+    ticket = database.get_open_ticket_by_channel(ctx.channel.id)
+    if ticket is None:
+        await ctx.send("Este canal no es un ticket abierto.")
+        return
+    proofs = []
+    for attachment in ctx.message.attachments:
+        proofs.append(attachment)
+    if len(proofs) == 0:
+        await ctx.send("⚠️ Adjuntá las imágenes en el mismo mensaje del comando.")
+        return
+    if ctx.channel.id not in pending_proofs:
+        pending_proofs[ctx.channel.id] = []
+    for attachment in proofs:
+        pending_proofs[ctx.channel.id].append(attachment)
+    await ctx.reply("✅ Se guardaron " + str(len(proofs)) + " imágenes para el resultado.")
+    await send_log(
+        ctx.channel.mention,
+        ticket["user_id"],
+        "Pruebas guardadas",
+        "**Staff:** <@" + str(ctx.author.id) + ">\n**Cantidad de imágenes:** " + str(len(proofs)),
+    )
+
+
 @bot.tree.command(name="result", description="Registra las pruebas del test y abre el formulario del resultado.")
 @discord.app_commands.guilds(*COMMAND_GUILDS)
 async def result_command(interaction):
@@ -1756,6 +1795,13 @@ async def result_command(interaction):
                 "⚠️ No se encontró el canal público de resultados de SS en el servidor. "
                 "Revisa SS_RESULT_DISCORD_PUBLIC en el .env.",
             )
+            return
+    proofs = pending_proofs.get(interaction.channel.id)
+    if proofs is not None:
+        if len(proofs) > 0:
+            await interaction.response.defer(ephemeral=True)
+            await save_result_proofs(interaction, ticket, proofs)
+            del pending_proofs[interaction.channel.id]
             return
     await interaction.response.send_modal(ResultProofsForm(ticket))
 
