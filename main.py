@@ -1493,6 +1493,13 @@ async def on_interaction(interaction):
 
 
 @bot.event
+async def on_command_error(context, error):
+    if isinstance(error, commands.CommandNotFound):
+        return
+    raise error
+
+
+@bot.event
 async def on_raw_reaction_add(payload):
     await handle_result_reaction(payload)
     await handle_loa_reaction(payload)
@@ -2278,6 +2285,7 @@ async def clear_command(interaction, numero: int):
     if numero > 50:
         await send_ephemeral(interaction, "⚠️ El máximo es 50 mensajes.")
         return
+    await interaction.response.defer(ephemeral=True)
     deleted = await interaction.channel.purge(limit=numero)
     await send_ephemeral(interaction, "🧹 Se eliminaron " + str(len(deleted)) + " mensajes.")
 
