@@ -823,17 +823,37 @@ async def restore_temp_roles():
             await expire_temp_role(row["user_id"], row["guild_id"], row["role_id"], 0, row["end_at"])
 
 
+OPEN_TICKET_MESSAGE = "⚠️ Ya tienes un ticket abierto en otro lado. Debes esperar a que se cierre para abrir otro."
+opening_tickets = set()
+
+
+def user_has_open_ticket(user_id):
+    if user_id in opening_tickets:
+        return True
+    return database.get_open_ticket_by_user(user_id) is not None
+
+
+def reserve_ticket_slot(user_id):
+    if user_has_open_ticket(user_id):
+        return False
+    opening_tickets.add(user_id)
+    return True
+
+
 async def handle_ss_request(interaction):
     member = interaction.user
-    guild = interaction.guild
     await interaction.response.defer(ephemeral=True)
-    open_ticket = database.get_open_ticket_by_user(member.id)
-    if open_ticket is not None:
-        await interaction.followup.send(
-            "⚠️ Ya tienes un ticket abierto en otro lado. Debes esperar a que se cierre para abrir otro.",
-            ephemeral=True,
-        )
+    if not reserve_ticket_slot(member.id):
+        await interaction.followup.send(OPEN_TICKET_MESSAGE, ephemeral=True)
         return
+    try:
+        await open_ss_ticket(interaction, member)
+    finally:
+        opening_tickets.discard(member.id)
+
+
+async def open_ss_ticket(interaction, member):
+    guild = interaction.guild
     cooldown_message = await get_active_cooldown_message(member)
     if cooldown_message is not None:
         await interaction.followup.send(cooldown_message, ephemeral=True)
@@ -916,12 +936,8 @@ async def handle_bypass_request(interaction):
             ephemeral=True,
         )
         return
-    open_ticket = database.get_open_ticket_by_user(member.id)
-    if open_ticket is not None:
-        await interaction.response.send_message(
-            "⚠️ Ya tienes un ticket abierto en otro lado. Debes esperar a que se cierre para abrir otro.",
-            ephemeral=True,
-        )
+    if user_has_open_ticket(member.id):
+        await interaction.response.send_message(OPEN_TICKET_MESSAGE, ephemeral=True)
         return
     cooldown_message = await get_active_cooldown_message(member)
     if cooldown_message is not None:
@@ -931,8 +947,18 @@ async def handle_bypass_request(interaction):
 
 
 async def create_bypass_ticket(interaction, member, os_name, modified):
-    guild = interaction.guild
     await interaction.response.defer(ephemeral=True)
+    if not reserve_ticket_slot(member.id):
+        await interaction.followup.send(OPEN_TICKET_MESSAGE, ephemeral=True)
+        return
+    try:
+        await open_bypass_ticket(interaction, member, os_name, modified)
+    finally:
+        opening_tickets.discard(member.id)
+
+
+async def open_bypass_ticket(interaction, member, os_name, modified):
+    guild = interaction.guild
     cooldown_message = await get_active_cooldown_message(member)
     if cooldown_message is not None:
         await interaction.followup.send(cooldown_message, ephemeral=True)
