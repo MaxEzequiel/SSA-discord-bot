@@ -4,6 +4,8 @@ Todos son comandos de barra (`/`) y quedan registrados en el servidor normal y e
 
 Los permisos (staff, admin+, puntos) siempre se validan contra tu usuario del **Discord normal**, así que podés usar los comandos desde el servidor de staff sin problema.
 
+El rol **Developer** puede usar todos los comandos, botones y reacciones de aprobación como si fuera CEO. Alcanza con tenerlo en cualquiera de los dos servidores (`DEVELOPER` en el main, `STAFF_DEVELOPER` en el de staff). Además puede dar o quitar con `/rango` rangos que estén por encima de su propio rol. No aparece en los reportes de actividad ni en el staff de la semana o del mes.
+
 ## Copia de estructura y foros
 
 - Ejecutar `python copiar_servidor.py` para iniciar el bot de sincronización.

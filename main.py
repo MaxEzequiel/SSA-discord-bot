@@ -112,6 +112,20 @@ def can_manage_points(member):
     return has_any_role(member, config.POINTS_ROLE_IDS)
 
 
+def is_developer(user_id):
+    guild = bot.get_guild(config.GUILD_ID)
+    if guild is not None and config.DEVELOPER_ROLE_ID != 0:
+        member = guild.get_member(user_id)
+        if member is not None and member.get_role(config.DEVELOPER_ROLE_ID) is not None:
+            return True
+    staff_guild = bot.get_guild(config.STAFF_GUILD_ID)
+    if staff_guild is not None and config.STAFF_DEVELOPER_ROLE_ID != 0:
+        member = staff_guild.get_member(user_id)
+        if member is not None and member.get_role(config.STAFF_DEVELOPER_ROLE_ID) is not None:
+            return True
+    return False
+
+
 def get_normal_member(user_id):
     guild = get_normal_guild()
     if guild is None:
@@ -120,6 +134,8 @@ def get_normal_member(user_id):
 
 
 def is_normal_staff(user):
+    if is_developer(user.id):
+        return True
     member = get_normal_member(user.id)
     if member is None:
         return False
@@ -127,6 +143,8 @@ def is_normal_staff(user):
 
 
 def is_normal_admin(user):
+    if is_developer(user.id):
+        return True
     member = get_normal_member(user.id)
     if member is None:
         return False
@@ -134,6 +152,8 @@ def is_normal_admin(user):
 
 
 def can_manage_normal_points(user):
+    if is_developer(user.id):
+        return True
     member = get_normal_member(user.id)
     if member is None:
         return False
@@ -145,6 +165,8 @@ def is_head_admin_plus(member):
 
 
 def is_normal_head_admin_plus(user):
+    if is_developer(user.id):
+        return True
     member = get_normal_member(user.id)
     if member is None:
         return False
@@ -1041,7 +1063,7 @@ async def open_bypass_ticket(interaction, member, os_name, modified):
 
 async def handle_close_button(interaction):
     member = interaction.user
-    if is_staff(member) == False:
+    if is_staff(member) == False and is_developer(member.id) == False:
         await interaction.response.send_message(
             "🚫 No estás autorizado para cerrar tickets.",
             ephemeral=True,
@@ -1222,7 +1244,7 @@ async def handle_result_reaction(payload):
     staff_member = normal_guild.get_member(payload.user_id)
     if staff_member is None:
         return
-    if is_admin(staff_member) == False:
+    if is_admin(staff_member) == False and is_developer(staff_member.id) == False:
         return
     channel = bot.get_channel(payload.channel_id)
     if channel is None:
@@ -1263,7 +1285,7 @@ async def handle_loa_reaction(payload):
     staff_member = normal_guild.get_member(payload.user_id)
     if staff_member is None:
         return
-    if is_admin(staff_member) == False:
+    if is_admin(staff_member) == False and is_developer(staff_member.id) == False:
         return
     channel = bot.get_channel(payload.channel_id)
     if channel is None:
@@ -2081,7 +2103,7 @@ def get_rank_error(interaction, rol):
         return "Ese rol lo maneja una integración (bot, booster o suscripción) y no se puede tocar a mano."
     if rol >= guild.me.top_role:
         return "Ese rol está igual o por encima del rol del bot. Subí el rol del bot en la configuración del servidor."
-    if guild.owner_id != interaction.user.id and rol >= interaction.user.top_role:
+    if guild.owner_id != interaction.user.id and is_developer(interaction.user.id) == False and rol >= interaction.user.top_role:
         return "No podés manejar un rango igual o superior a tu rol más alto."
     return None
 
