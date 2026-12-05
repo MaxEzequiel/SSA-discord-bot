@@ -113,6 +113,37 @@ def init_database():
         "decided_at INTEGER, "
         "created_at INTEGER)"
     )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS giveaways ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "guild_id INTEGER, "
+        "channel_id INTEGER, "
+        "message_id INTEGER, "
+        "host_id INTEGER, "
+        "prize TEXT, "
+        "description TEXT, "
+        "winners_count INTEGER, "
+        "image_name TEXT, "
+        "end_at INTEGER, "
+        "status TEXT, "
+        "created_at INTEGER)"
+    )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS giveaway_entries ("
+        "giveaway_id INTEGER, "
+        "user_id INTEGER, "
+        "created_at INTEGER, "
+        "PRIMARY KEY (giveaway_id, user_id))"
+    )
+
+    # Teoricamente esto no es necesario, lo dejamos por las papu dudas
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS giveaway_winners ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "giveaway_id INTEGER, "
+        "user_id INTEGER, "
+        "picked_at INTEGER)"
+    )
     connection.commit()
 
 
@@ -484,3 +515,154 @@ def set_loa_request_status(request_id, status, decided_by, decided_at):
         (status, decided_by, decided_at, request_id),
     )
     connection.commit()
+
+
+def get_temp_roles_for_member(user_id, guild_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT * FROM temp_roles WHERE user_id = ? AND guild_id = ? ORDER BY end_at ASC",
+        (user_id, guild_id),
+    )
+    return cursor.fetchall()
+
+
+def create_giveaway(guild_id, channel_id, host_id, prize, description, winners_count, image_name, end_at, created_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT INTO giveaways (guild_id, channel_id, message_id, host_id, prize, description, "
+        "winners_count, image_name, end_at, status, created_at) "
+        "VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (guild_id, channel_id, host_id, prize, description, winners_count, image_name, end_at, "activo", created_at),
+    )
+    connection.commit()
+    return cursor.lastrowid
+
+
+def delete_giveaway(giveaway_id):
+    cursor = connection.cursor()
+    cursor.execute("DELETE FROM giveaway_entries WHERE giveaway_id = ?", (giveaway_id,))
+    cursor.execute("DELETE FROM giveaway_winners WHERE giveaway_id = ?", (giveaway_id,))
+    cursor.execute("DELETE FROM giveaways WHERE id = ?", (giveaway_id,))
+    connection.commit()
+
+
+def set_giveaway_message(giveaway_id, message_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE giveaways SET message_id = ? WHERE id = ?",
+        (message_id, giveaway_id),
+    )
+    connection.commit()
+
+
+def get_giveaway(giveaway_id):
+    cursor = connection.cursor()
+    cursor.execute("SELECT * FROM giveaways WHERE id = ?", (giveaway_id,))
+    return cursor.fetchone()
+
+
+def get_due_giveaways(now):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT * FROM giveaways WHERE status = ? AND end_at <= ? ORDER BY end_at ASC",
+        ("activo", now),
+    )
+    return cursor.fetchall()
+
+
+def get_giveaways_by_status(status, limit):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT * FROM giveaways WHERE status = ? ORDER BY id DESC LIMIT ?",
+        (status, limit),
+    )
+    return cursor.fetchall()
+
+
+def set_giveaway_status(giveaway_id, status):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE giveaways SET status = ? WHERE id = ?",
+        (status, giveaway_id),
+    )
+    connection.commit()
+
+
+def set_giveaway_end(giveaway_id, end_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE giveaways SET end_at = ? WHERE id = ?",
+        (end_at, giveaway_id),
+    )
+    connection.commit()
+
+
+def add_giveaway_entry(giveaway_id, user_id, created_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT OR IGNORE INTO giveaway_entries (giveaway_id, user_id, created_at) VALUES (?, ?, ?)",
+        (giveaway_id, user_id, created_at),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def remove_giveaway_entry(giveaway_id, user_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "DELETE FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?",
+        (giveaway_id, user_id),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def has_giveaway_entry(giveaway_id, user_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT user_id FROM giveaway_entries WHERE giveaway_id = ? AND user_id = ?",
+        (giveaway_id, user_id),
+    )
+    return cursor.fetchone() is not None
+
+
+def count_giveaway_entries(giveaway_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT COUNT(*) AS total FROM giveaway_entries WHERE giveaway_id = ?",
+        (giveaway_id,),
+    )
+    return cursor.fetchone()["total"]
+
+
+def get_giveaway_entries(giveaway_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT user_id FROM giveaway_entries WHERE giveaway_id = ? ORDER BY created_at ASC",
+        (giveaway_id,),
+    )
+    user_ids = []
+    for row in cursor.fetchall():
+        user_ids.append(row["user_id"])
+    return user_ids
+
+
+def add_giveaway_winner(giveaway_id, user_id, picked_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT INTO giveaway_winners (giveaway_id, user_id, picked_at) VALUES (?, ?, ?)",
+        (giveaway_id, user_id, picked_at),
+    )
+    connection.commit()
+
+
+def get_giveaway_winners(giveaway_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT user_id FROM giveaway_winners WHERE giveaway_id = ? ORDER BY id ASC",
+        (giveaway_id,),
+    )
+    user_ids = []
+    for row in cursor.fetchall():
+        user_ids.append(row["user_id"])
+    return user_ids

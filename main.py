@@ -1,7 +1,9 @@
 import asyncio
 import io
 import os
+import re
 import time
+import traceback
 from datetime import datetime, timezone, timedelta
 from datetime import time as day_time
 from operator import itemgetter
@@ -9,8 +11,10 @@ from operator import itemgetter
 import discord
 from discord.ext import commands, tasks
 
+import autoroles
 import config
 import database
+import giveaways
 import transcript
 
 intents = discord.Intents.default()
@@ -218,6 +222,38 @@ def parse_duration(args):
         if unit == "m":
             total = total + amount * 60
     return total
+
+
+DURATION_UNITS = {
+    "w": 7 * 86400,
+    "d": 86400,
+    "h": 3600,
+    "m": 60,
+}
+
+PERMANENT_WORDS = ["permanente", "perm", "siempre"]
+
+
+def parse_duration_text(text):
+    cleaned = text.lower().replace(" ", "")
+    if re.fullmatch(r"(\d+[wdhm])+", cleaned) is None:
+        return 0
+    total = 0
+    for amount, unit in re.findall(r"(\d+)([wdhm])", cleaned):
+        total = total + int(amount) * DURATION_UNITS[unit]
+    return total
+
+
+def join_limited(lines, limit):
+    text = ""
+    for index in range(len(lines)):
+        candidate = lines[index]
+        if text != "":
+            candidate = text + "\n" + lines[index]
+        if len(candidate) > limit:
+            return text + "\n… y " + str(len(lines) - index) + " más"
+        text = candidate
+    return text
 
 
 def is_valid_loa_duration(text):
@@ -706,7 +742,12 @@ LOG_TITLES = {
     "Puntos bypass restados": ("➖", discord.Color.orange()),
     "Puntos SS sumados": ("➕", discord.Color.orange()),
     "Puntos SS restados": ("➖", discord.Color.orange()),
-    "Rol temporal dado": ("🎭", discord.Color.purple()),
+    "Rango dado": ("🎭", discord.Color.purple()),
+    "Rango quitado": ("🗑️", discord.Color.purple()),
+    "Giveaway creado": ("🎉", discord.Color.gold()),
+    "Giveaway finalizado": ("🏁", discord.Color.gold()),
+    "Giveaway cancelado": ("🚫", discord.Color.gold()),
+    "Giveaway reroll": ("🔁", discord.Color.gold()),
 }
 
 
@@ -1516,6 +1557,12 @@ async def on_interaction(interaction):
         await handle_continue_result(interaction)
     if custom_id.startswith("finish_bypass_"):
         await handle_finish_bypass_result(interaction)
+    if custom_id.startswith(giveaways.JOIN_PREFIX):
+        await handle_giveaway_join(interaction)
+    if custom_id.startswith(giveaways.LEAVE_PREFIX):
+        await handle_giveaway_leave(interaction)
+    if custom_id.startswith(autoroles.PREFIX):
+        await autoroles.handle_button(interaction, custom_id)
 
 
 @bot.event
@@ -1556,6 +1603,7 @@ async def on_ready():
     daily_activity_task.start()
     weekly_activity_task.start()
     monthly_activity_task.start()
+    giveaway_task.start()
     print("Bot conectado como " + str(bot.user))
 
 
@@ -2019,40 +2067,180 @@ async def addcooldown_command(interaction, usuario: discord.Member, duracion: st
     )
 
 
-@bot.tree.command(name="addrole", description="Da un rol temporal a un usuario.")
-@discord.app_commands.guilds(*COMMAND_GUILDS)
-@discord.app_commands.describe(
-    usuario="Usuario que recibe el rol",
-    rol="Rol que se le da",
-    duracion="Duración del rol: 7d, 12h, 30m",
+rank_group = discord.app_commands.Group(
+    name="rango",
+    description="Da y quita rangos a los usuarios (head staff en adelante).",
 )
-async def addrole_command(interaction, usuario: discord.Member, rol: discord.Role, duracion: str):
-    if is_normal_head_admin_plus(interaction.user) == False:
-        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
-        return
-    seconds = parse_duration(duracion.split())
-    if seconds <= 0:
-        await send_ephemeral(interaction, "La duración no es válida. Usá formatos como `7d`, `12h` o `30m`.")
-        return
-    end_at = int(time.time()) + seconds
-    await usuario.add_roles(rol)
-    database.set_temp_role(usuario.id, interaction.guild_id, rol.id, end_at)
-    asyncio.create_task(expire_temp_role(usuario.id, interaction.guild_id, rol.id, seconds, end_at))
-    embed = discord.Embed(title="Rol temporal", color=discord.Color.purple())
+
+
+def get_rank_error(interaction, rol):
+    guild = interaction.guild
+    if rol.is_default():
+        return "No se puede dar ni quitar @everyone."
+    if rol.managed:
+        return "Ese rol lo maneja una integración (bot, booster o suscripción) y no se puede tocar a mano."
+    if rol >= guild.me.top_role:
+        return "Ese rol está igual o por encima del rol del bot. Subí el rol del bot en la configuración del servidor."
+    if guild.owner_id != interaction.user.id and rol >= interaction.user.top_role:
+        return "No podés manejar un rango igual o superior a tu rol más alto."
+    return None
+
+
+def build_rank_embed(title, usuario, rol, seconds, end_at, color):
+    embed = discord.Embed(title=title, color=color)
     embed.set_thumbnail(url=usuario.display_avatar.url)
-    embed.add_field(name="Usuario", value=usuario.mention, inline=False)
-    embed.add_field(name="Rol", value=rol.mention, inline=False)
-    embed.add_field(name="⏳ Duración", value=format_remaining(seconds), inline=True)
-    embed.add_field(name="📅 Termina", value=format_date(end_at), inline=True)
+    embed.add_field(name="Usuario", value=usuario.mention, inline=True)
+    embed.add_field(name="Rango", value=rol.mention, inline=True)
+    if seconds is None:
+        return embed
+    if seconds == 0:
+        embed.add_field(name="Duración", value="Permanente", inline=False)
+        return embed
+    embed.add_field(name="Duración", value=format_remaining(seconds), inline=True)
+    embed.add_field(
+        name="Vence",
+        value="<t:" + str(end_at) + ":f> (<t:" + str(end_at) + ":R>)",
+        inline=True,
+    )
+    return embed
+
+
+@rank_group.command(name="dar", description="Da un rango a un usuario, temporal o permanente.")
+@discord.app_commands.describe(
+    usuario="Usuario que recibe el rango",
+    rol="Rango que se le da",
+    duracion="Duración: 30m, 12h, 7d, 1w 2d. Vacío o 'permanente' = para siempre",
+)
+async def rank_give(interaction, usuario: discord.Member, rol: discord.Role, duracion: str = None):
+    if is_normal_head_admin_plus(interaction.user) == False:
+        await send_ephemeral(interaction, "No estás autorizado para usar este comando.")
+        return
+    error = get_rank_error(interaction, rol)
+    if error is not None:
+        await send_ephemeral(interaction, error)
+        return
+    seconds = 0
+    if duracion is not None and duracion.strip().lower() not in PERMANENT_WORDS:
+        seconds = parse_duration_text(duracion)
+        if seconds <= 0:
+            await send_ephemeral(
+                interaction,
+                "La duración no es válida. Usá formatos como `30m`, `12h`, `7d` o `1w 2d`, "
+                "o dejala vacía para darlo permanente.",
+            )
+            return
+    guild_id = interaction.guild_id
+    temp_row = database.get_temp_role(usuario.id, guild_id, rol.id)
+    already_has = usuario.get_role(rol.id) is not None
+    if seconds == 0 and already_has and temp_row is None:
+        await send_ephemeral(interaction, usuario.mention + " ya tiene " + rol.mention + " de forma permanente.")
+        return
+    if already_has == False:
+        try:
+            await usuario.add_roles(rol, reason="Rango dado por " + interaction.user.name)
+        except discord.Forbidden:
+            await send_ephemeral(
+                interaction,
+                "Discord no me dejó dar ese rango. Revisá que el bot tenga **Gestionar roles** y esté por encima del rango.",
+            )
+            return
+    end_at = 0
+    if seconds == 0:
+        database.delete_temp_role(usuario.id, guild_id, rol.id)
+    else:
+        end_at = int(time.time()) + seconds
+        database.set_temp_role(usuario.id, guild_id, rol.id, end_at)
+        asyncio.create_task(expire_temp_role(usuario.id, guild_id, rol.id, seconds, end_at))
+    title = "Rango dado"
+    if already_has and seconds == 0:
+        title = "Rango ahora permanente"
+    elif already_has and temp_row is None:
+        title = "Rango ahora temporal"
+    elif already_has:
+        title = "Duración del rango actualizada"
+    embed = build_rank_embed(title, usuario, rol, seconds, end_at, discord.Color.purple())
+    await send_ephemeral(interaction, embed=embed)
+    duration_text = "Permanente"
+    if seconds > 0:
+        duration_text = format_remaining(seconds) + " (vence <t:" + str(end_at) + ":f>)"
+    await send_log(
+        "Ninguno",
+        usuario.id,
+        "Rango dado",
+        "**Staff:** <@" + str(interaction.user.id) + ">\n"
+        "**Rango:** " + rol.name + "\n"
+        "**Duración:** " + duration_text,
+    )
+
+
+@rank_group.command(name="quitar", description="Le quita un rango a un usuario.")
+@discord.app_commands.describe(
+    usuario="Usuario al que se le quita el rango",
+    rol="Rango que se le quita",
+)
+async def rank_remove(interaction, usuario: discord.Member, rol: discord.Role):
+    if is_normal_head_admin_plus(interaction.user) == False:
+        await send_ephemeral(interaction, "No estás autorizado para usar este comando.")
+        return
+    error = get_rank_error(interaction, rol)
+    if error is not None:
+        await send_ephemeral(interaction, error)
+        return
+    guild_id = interaction.guild_id
+    if usuario.get_role(rol.id) is None:
+        database.delete_temp_role(usuario.id, guild_id, rol.id)
+        await send_ephemeral(interaction, usuario.mention + " no tiene " + rol.mention + ".")
+        return
+    try:
+        await usuario.remove_roles(rol, reason="Rango quitado por " + interaction.user.name)
+    except discord.Forbidden:
+        await send_ephemeral(
+            interaction,
+            "Discord no me dejó quitar ese rango. Revisá que el bot tenga **Gestionar roles** y esté por encima del rango.",
+        )
+        return
+    database.delete_temp_role(usuario.id, guild_id, rol.id)
+    embed = build_rank_embed("🗑️ Rango quitado", usuario, rol, None, 0, discord.Color.red())
     await send_ephemeral(interaction, embed=embed)
     await send_log(
         "Ninguno",
         usuario.id,
-        "Rol temporal dado",
-        "**Staff:** <@" + str(interaction.user.id) + ">\n"
-        "**Rol:** " + rol.name + "\n"
-        "**Duración:** " + format_remaining(seconds),
+        "Rango quitado",
+        "**Staff:** <@" + str(interaction.user.id) + ">\n**Rango:** " + rol.name,
     )
+
+
+@rank_group.command(name="ver", description="Muestra los rangos de un usuario y cuándo vencen los temporales.")
+@discord.app_commands.describe(usuario="Usuario a consultar")
+async def rank_view(interaction, usuario: discord.Member):
+    if is_normal_head_admin_plus(interaction.user) == False:
+        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
+        return
+    rows = database.get_temp_roles_for_member(usuario.id, interaction.guild_id)
+    temp_role_ids = set()
+    temp_lines = []
+    for row in rows:
+        role = interaction.guild.get_role(row["role_id"])
+        if role is None or usuario.get_role(role.id) is None:
+            continue
+        temp_role_ids.add(role.id)
+        temp_lines.append(role.mention + " — vence <t:" + str(row["end_at"]) + ":R>")
+    permanent_lines = []
+    for role in reversed(usuario.roles):
+        if role.is_default() or role.id in temp_role_ids:
+            continue
+        permanent_lines.append(role.mention)
+    embed = discord.Embed(title="Rangos de " + usuario.display_name, color=discord.Color.purple())
+    embed.set_thumbnail(url=usuario.display_avatar.url)
+    if len(temp_lines) == 0:
+        embed.add_field(name="Temporales", value="Ninguno", inline=False)
+    else:
+        embed.add_field(name="Temporales", value=join_limited(temp_lines, 1000), inline=False)
+    if len(permanent_lines) == 0:
+        embed.add_field(name="Permanentes", value="Ninguno", inline=False)
+    else:
+        embed.add_field(name="Permanentes", value=join_limited(permanent_lines, 1000), inline=False)
+    await send_ephemeral(interaction, embed=embed)
 
 
 @bot.tree.command(name="loa", description="Pide un permiso de inactividad (LOA).")
@@ -2471,6 +2659,445 @@ async def bypass_activity_list(interaction):
 
 
 bot.tree.add_command(bypass_activity_group, guilds=COMMAND_GUILDS)
+
+
+giveaway_refresh_pending = set()
+giveaway_locks = {}
+
+
+def get_giveaway_lock(giveaway_id):
+    if giveaway_id not in giveaway_locks:
+        giveaway_locks[giveaway_id] = asyncio.Lock()
+    return giveaway_locks[giveaway_id]
+
+
+def get_custom_id_number(custom_id, prefix):
+    text = custom_id[len(prefix):]
+    if text.isdigit() == False:
+        return 0
+    return int(text)
+
+
+def build_giveaway_log_details(giveaway, staff_id):
+    details = "**giveaway:** #" + str(giveaway["id"]) + " · " + shorten_text(giveaway["prize"], 200)
+    if staff_id != 0:
+        details = details + "\n**Staff:** <@" + str(staff_id) + ">"
+    jump_url = giveaways.get_jump_url(giveaway)
+    if jump_url is not None:
+        details = details + "\n[Ir al giveaway](" + jump_url + ")"
+    return details
+
+
+async def update_giveaway_message(giveaway_id):
+    async with get_giveaway_lock(giveaway_id):
+        giveaway = database.get_giveaway(giveaway_id)
+        if giveaway is None or giveaway["message_id"] is None:
+            return
+        channel = bot.get_channel(giveaway["channel_id"])
+        if channel is None:
+            return
+        view = giveaways.build_giveaway_view(
+            giveaway,
+            bot.get_guild(giveaway["guild_id"]),
+            database.count_giveaway_entries(giveaway_id),
+            database.get_giveaway_winners(giveaway_id),
+        )
+        try:
+            await channel.get_partial_message(giveaway["message_id"]).edit(view=view)
+        except discord.HTTPException as error:
+            print("No se pudo actualizar el giveaway #" + str(giveaway_id) + ": " + str(error))
+
+
+async def refresh_giveaway_later(giveaway_id):
+    await asyncio.sleep(giveaways.REFRESH_DELAY)
+    giveaway_refresh_pending.discard(giveaway_id)
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "activo":
+        return
+    await update_giveaway_message(giveaway_id)
+
+
+def schedule_giveaway_refresh(giveaway_id):
+    if giveaway_id in giveaway_refresh_pending:
+        return
+    giveaway_refresh_pending.add(giveaway_id)
+    asyncio.create_task(refresh_giveaway_later(giveaway_id))
+
+
+async def announce_giveaway_winners(giveaway, winner_ids, reroll):
+    channel = bot.get_channel(giveaway["channel_id"])
+    if channel is None:
+        return
+    view = giveaways.build_winners_view(giveaway, winner_ids, config.GIVEAWAY_CLAIM_MESSAGE, reroll)
+    try:
+        await channel.send(
+            view=view,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
+        )
+    except discord.HTTPException as error:
+        print("No se pudieron anunciar los ganadores del giveaway #" + str(giveaway["id"]) + ": " + str(error))
+
+
+async def finish_giveaway(giveaway_id, staff_id):
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "activo":
+        return
+    database.set_giveaway_status(giveaway_id, "finalizado")
+    entries = database.get_giveaway_entries(giveaway_id)
+    winner_ids = giveaways.pick_winners(
+        bot.get_guild(giveaway["guild_id"]),
+        entries,
+        [],
+        giveaway["winners_count"],
+    )
+    now = int(time.time())
+    for user_id in winner_ids:
+        database.add_giveaway_winner(giveaway_id, user_id, now)
+    await update_giveaway_message(giveaway_id)
+    await announce_giveaway_winners(giveaway, winner_ids, False)
+    winners_text = "Ninguno"
+    if len(winner_ids) > 0:
+        winners_text = giveaways.format_mentions(winner_ids)
+    await send_log(
+        "Ninguno",
+        giveaway["host_id"],
+        "Giveaway finalizado",
+        build_giveaway_log_details(giveaway, staff_id)
+        + "\n**Participantes:** " + str(len(entries))
+        + "\n**Ganadores:** " + winners_text,
+    )
+
+
+@tasks.loop(seconds=15)
+async def giveaway_task():
+    for giveaway in database.get_due_giveaways(int(time.time())):
+        try:
+            await finish_giveaway(giveaway["id"], 0)
+        except Exception:
+            print("Error al terminar el giveaway #" + str(giveaway["id"]))
+            traceback.print_exc()
+
+
+async def handle_giveaway_join(interaction):
+    giveaway_id = get_custom_id_number(interaction.data["custom_id"], giveaways.JOIN_PREFIX)
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "activo" or giveaway["end_at"] <= int(time.time()):
+        await interaction.response.send_message("Este giveaway ya terminó.", ephemeral=True)
+        return
+    if interaction.user.bot:
+        return
+    if database.has_giveaway_entry(giveaway_id, interaction.user.id):
+        await interaction.response.send_message(
+            "Ya estás participando en **" + giveaway["prize"] + "**.\n"
+            "-# Si querés salir del giveaway, tocá el botón de abajo.",
+            view=giveaways.build_leave_view(giveaway_id),
+            ephemeral=True,
+        )
+        return
+    database.add_giveaway_entry(giveaway_id, interaction.user.id, int(time.time()))
+    await interaction.response.send_message(
+        "Listo. Ya estás participando en **" + giveaway["prize"] + "**",
+        ephemeral=True,
+    )
+    schedule_giveaway_refresh(giveaway_id)
+
+
+async def handle_giveaway_leave(interaction):
+    giveaway_id = get_custom_id_number(interaction.data["custom_id"], giveaways.LEAVE_PREFIX)
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "activo":
+        await interaction.response.edit_message(content="Este giveaway ya terminó.", view=None)
+        return
+    removed = database.remove_giveaway_entry(giveaway_id, interaction.user.id)
+    await interaction.response.edit_message(
+        content="Saliste del giveaway de **" + giveaway["prize"] + "**.",
+        view=None,
+    )
+    if removed:
+        schedule_giveaway_refresh(giveaway_id)
+
+
+async def autocomplete_giveaways(current, status):
+    rows = database.get_giveaways_by_status(status, 100)
+    choices = []
+    for row in rows:
+        name = "#" + str(row["id"]) + " · " + row["prize"]
+        if current and current.lower() not in name.lower():
+            continue
+        choices.append(discord.app_commands.Choice(name=shorten_text(name, 100), value=row["id"]))
+        if len(choices) == 25:
+            break
+    return choices
+
+
+async def active_giveaway_autocomplete(interaction, current):
+    return await autocomplete_giveaways(current, "activo")
+
+
+async def ended_giveaway_autocomplete(interaction, current):
+    return await autocomplete_giveaways(current, "finalizado")
+
+
+giveaway_group = discord.app_commands.Group(
+    name="giveaway",
+    description="Giveaways custom (admin en adelante).",
+)
+
+
+@giveaway_group.command(name="crear", description="Crea y publica un giveaway nuevo.")
+@discord.app_commands.describe(
+    premio="Qué se sortea (el enunciado del giveaway)",
+    duracion="Cuánto dura: 30m, 2h, 1d 12h, 1w",
+    ganadores="Cantidad de ganadores (1 a 20)",
+    descripcion="Texto extra opcional: requisitos, detalles, etc.",
+    imagen="Imagen opcional del premio",
+    canal="Canal donde se publica (por defecto, este)",
+    mencionar="Mencionar el rol de pings de giveaways (si está configurado)",
+)
+async def giveaway_create(
+    interaction,
+    premio: discord.app_commands.Range[str, 1, 200],
+    duracion: str,
+    ganadores: discord.app_commands.Range[int, 1, giveaways.MAX_WINNERS],
+    descripcion: discord.app_commands.Range[str, 1, 1500] = None,
+    imagen: discord.Attachment = None,
+    canal: discord.TextChannel = None,
+    mencionar: bool = True,
+):
+    if is_normal_admin(interaction.user) == False:
+        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
+        return
+    seconds = parse_duration_text(duracion)
+    if seconds < giveaways.MIN_SECONDS:
+        await send_ephemeral(
+            interaction,
+            "La duración no es válida. Usá formatos como `30m`, `2h`, `1d 12h` o `1w` (mínimo 1m).",
+        )
+        return
+    if seconds > giveaways.MAX_SECONDS:
+        await send_ephemeral(interaction, "Un giveaway puede durar como máximo **60d**.")
+        return
+    if imagen is not None:
+        if imagen.content_type is None or imagen.content_type.startswith("image/") == False:
+            await send_ephemeral(interaction, "El archivo tiene que ser una imagen.")
+            return
+    target = canal
+    if target is None:
+        target = interaction.channel
+    await interaction.response.defer(ephemeral=True)
+    image_name = None
+    file = None
+    if imagen is not None:
+        extension = os.path.splitext(imagen.filename)[1].lower()
+        if extension == "":
+            extension = ".png"
+        image_name = "premio" + extension
+        file = await imagen.to_file(filename=image_name)
+    now = int(time.time())
+    giveaway_id = database.create_giveaway(
+        target.guild.id,
+        target.id,
+        interaction.user.id,
+        premio,
+        descripcion,
+        ganadores,
+        image_name,
+        now + seconds,
+        now,
+    )
+    giveaway = database.get_giveaway(giveaway_id)
+    ping_role_id = 0
+    if mencionar and config.GIVEAWAY_PING_ROLE_ID != 0:
+        if target.guild.get_role(config.GIVEAWAY_PING_ROLE_ID) is not None:
+            ping_role_id = config.GIVEAWAY_PING_ROLE_ID
+    view = giveaways.build_giveaway_view(giveaway, target.guild, 0, [], ping_role_id)
+    try:
+        message = await target.send(
+            view=view,
+            file=file,
+            allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=True),
+        )
+    except discord.HTTPException as error:
+        database.delete_giveaway(giveaway_id)
+        await interaction.followup.send(
+            "No pude publicar el giveaway en " + target.mention + ": " + str(error),
+            ephemeral=True,
+        )
+        return
+    database.set_giveaway_message(giveaway_id, message.id)
+    giveaway = database.get_giveaway(giveaway_id)
+    await interaction.followup.send(
+        "Giveaway **#" + str(giveaway_id) + "** publicado en " + target.mention + ": " + message.jump_url,
+        ephemeral=True,
+    )
+    await send_log(
+        "Ninguno",
+        interaction.user.id,
+        "Giveaway creado",
+        build_giveaway_log_details(giveaway, interaction.user.id)
+        + "\n**Ganadores:** " + str(ganadores)
+        + "\n**Termina:** <t:" + str(giveaway["end_at"]) + ":f>",
+    )
+
+
+@giveaway_group.command(name="terminar", description="Termina un giveaway ahora y elige a los ganadores.")
+@discord.app_commands.rename(giveaway_id="giveaway")
+@discord.app_commands.describe(giveaway_id="Giveaway activo a terminar")
+@discord.app_commands.autocomplete(giveaway_id=active_giveaway_autocomplete)
+async def giveaway_end(interaction, giveaway_id: int):
+    if is_normal_admin(interaction.user) == False:
+        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
+        return
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "activo":
+        await send_ephemeral(interaction, "Ese giveaway no existe o ya no está activo.")
+        return
+    await interaction.response.defer(ephemeral=True)
+    database.set_giveaway_end(giveaway_id, int(time.time()))
+    await finish_giveaway(giveaway_id, interaction.user.id)
+    await interaction.followup.send("Giveaway **#" + str(giveaway_id) + "** terminado.", ephemeral=True)
+
+
+@giveaway_group.command(name="reroll", description="Elige ganadores nuevos de un giveaway terminado.")
+@discord.app_commands.rename(giveaway_id="giveaway")
+@discord.app_commands.describe(
+    giveaway_id="Giveaway finalizado",
+    ganadores="Cuántos ganadores nuevos elegir (por defecto 1)",
+)
+@discord.app_commands.autocomplete(giveaway_id=ended_giveaway_autocomplete)
+async def giveaway_reroll(
+    interaction,
+    giveaway_id: int,
+    ganadores: discord.app_commands.Range[int, 1, giveaways.MAX_WINNERS] = 1,
+):
+    if is_normal_admin(interaction.user) == False:
+        await send_ephemeral(interaction, "No estás autorizado para usar este comando.")
+        return
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "finalizado":
+        await send_ephemeral(interaction, "Solo se puede hacer reroll de un giveaway que ya terminó.")
+        return
+    previous = database.get_giveaway_winners(giveaway_id)
+    winner_ids = giveaways.pick_winners(
+        bot.get_guild(giveaway["guild_id"]),
+        database.get_giveaway_entries(giveaway_id),
+        previous,
+        ganadores,
+    )
+    if len(winner_ids) == 0:
+        await send_ephemeral(interaction, "No quedan participantes que no hayan ganado ya.")
+        return
+    await interaction.response.defer(ephemeral=True)
+    now = int(time.time())
+    for user_id in winner_ids:
+        database.add_giveaway_winner(giveaway_id, user_id, now)
+    await announce_giveaway_winners(giveaway, winner_ids, True)
+    await interaction.followup.send(
+        "Reroll hecho: " + giveaways.format_mentions(winner_ids),
+        ephemeral=True,
+    )
+    await send_log(
+        "Ninguno",
+        giveaway["host_id"],
+        "Giveaway reroll",
+        build_giveaway_log_details(giveaway, interaction.user.id)
+        + "\n**Nuevos ganadores:** " + giveaways.format_mentions(winner_ids),
+    )
+
+
+@giveaway_group.command(name="cancelar", description="Cancela un giveaway activo sin elegir ganadores.")
+@discord.app_commands.rename(giveaway_id="giveaway")
+@discord.app_commands.describe(giveaway_id="Giveaway activo a cancelar")
+@discord.app_commands.autocomplete(giveaway_id=active_giveaway_autocomplete)
+async def giveaway_cancel(interaction, giveaway_id: int):
+    if is_normal_admin(interaction.user) == False:
+        await send_ephemeral(interaction, "No estás autorizado para usar este comando.")
+        return
+    giveaway = database.get_giveaway(giveaway_id)
+    if giveaway is None or giveaway["status"] != "activo":
+        await send_ephemeral(interaction, "Ese giveaway no existe o ya no está activo.")
+        return
+    await interaction.response.defer(ephemeral=True)
+    database.set_giveaway_status(giveaway_id, "cancelado")
+    await update_giveaway_message(giveaway_id)
+    await interaction.followup.send("Giveaway **#" + str(giveaway_id) + "** cancelado.", ephemeral=True)
+    await send_log(
+        "Ninguno",
+        giveaway["host_id"],
+        "Giveaway cancelado",
+        build_giveaway_log_details(giveaway, interaction.user.id),
+    )
+
+
+@giveaway_group.command(name="lista", description="Muestra los giveaways activos.")
+async def giveaway_list(interaction):
+    if is_normal_admin(interaction.user) == False:
+        await send_ephemeral(interaction, "No estás autorizado para usar este comando.")
+        return
+    rows = database.get_giveaways_by_status("activo", 25)
+    if len(rows) == 0:
+        await send_ephemeral(interaction, "No hay giveaways activos.")
+        return
+    lines = []
+    for row in rows:
+        line = (
+            "**#" + str(row["id"]) + "** · " + shorten_text(row["prize"], 60)
+            + " — termina <t:" + str(row["end_at"]) + ":R>"
+            + " · " + str(database.count_giveaway_entries(row["id"])) + " participantes"
+        )
+        jump_url = giveaways.get_jump_url(row)
+        if jump_url is not None:
+            line = line + " · [ir](" + jump_url + ")"
+        lines.append(line)
+    embed = discord.Embed(
+        title="🎉 Giveaways activos",
+        description=join_limited(lines, 4000),
+        color=discord.Color.gold(),
+    )
+    await send_ephemeral(interaction, embed=embed)
+
+
+bot.tree.add_command(rank_group, guilds=COMMAND_GUILDS)
+bot.tree.add_command(giveaway_group, guilds=COMMAND_GUILDS)
+
+
+@bot.tree.command(name="setupautoroles", description="Publica los paneles de autoroles (idioma y pings).")
+@discord.app_commands.guilds(*COMMAND_GUILDS)
+@discord.app_commands.describe(panel="Qué panel publicar en este canal")
+@discord.app_commands.choices(
+    panel=[
+        discord.app_commands.Choice(name="Idioma y pings", value="todos"),
+        discord.app_commands.Choice(name="Solo idioma", value="idioma"),
+        discord.app_commands.Choice(name="Solo pings", value="pings"),
+    ]
+)
+async def setupautoroles_command(interaction, panel: str = "todos"):
+    if is_normal_admin(interaction.user) == False:
+        await send_ephemeral(interaction, "🚫 No estás autorizado para usar este comando.")
+        return
+    await interaction.response.defer(ephemeral=True)
+    missing = []
+    try:
+        if panel == "todos" or panel == "idioma":
+            await interaction.channel.send(view=autoroles.build_language_panel())
+            missing = missing + autoroles.get_missing_roles(interaction.guild, config.AUTOROLE_LANGUAGES)
+        if panel == "todos" or panel == "pings":
+            await interaction.channel.send(view=autoroles.build_pings_panel())
+            missing = missing + autoroles.get_missing_roles(interaction.guild, config.AUTOROLE_PINGS)
+    except discord.HTTPException as error:
+        await interaction.followup.send("No pude publicar el panel: " + str(error), ephemeral=True)
+        return
+    text = "Panel de autoroles publicado."
+    if len(missing) > 0:
+        names = []
+        for env_name in missing:
+            names.append("`" + env_name + "`")
+        text = (
+            text + "\nTodavía faltan estos roles en el `.env`: " + ", ".join(names) + ".\n"
+            "-# Los botones avisan que el rol no está configurado hasta que los cargues y reinicies el bot. "
+            "No hace falta volver a publicar el panel."
+        )
+    await interaction.followup.send(text, ephemeral=True)
 
 
 database.init_database()

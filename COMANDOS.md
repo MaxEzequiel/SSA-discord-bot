@@ -77,3 +77,38 @@ El usuario se elige con el autocompletado del servidor. Cada uso deja un log nar
 
 - **Domingo** a la hora de `ACTIVIDAD_HORA`: se manda el embed final de actividad semanal a `WEEKLY_ACTIVITY_CHANNEL_ID` y después se revisan los staff con el rol `STAFF` del servidor normal: si tienen menos de **5 puntos** en la semana se les suma 1 strike (los exentos de `/bypassactivity` no reciben strike ni aviso).
 - **Último día del mes** a la hora de `ACTIVIDAD_HORA`: se manda el embed final de actividad mensual a `MONTHLY_ACTIVITY_CHANNEL_ID`.
+
+## Rangos (head staff en adelante)
+
+Reemplaza al viejo `/addrole`. Se valida contra tu usuario del Discord normal (HEAD_ADMIN, CO_CEO o CEO).
+
+- `/rango dar usuario rol [duracion]` — da un rango. Sin duración (o con `permanente`) queda para siempre. Con duración (`30m`, `12h`, `7d`, `1w 2d`, `1h30m`) se quita solo al vencer, aunque el bot se reinicie en el medio.
+  - Si ya lo tenía temporal: con otra duración se reemplaza el vencimiento; sin duración pasa a permanente.
+  - Si lo tenía permanente y le pasás una duración, pasa a ser temporal.
+- `/rango quitar usuario rol` — saca el rango (y cancela el vencimiento si era temporal).
+- `/rango ver usuario` — muestra los rangos temporales con su vencimiento y los permanentes.
+- No deja tocar @everyone, roles de integraciones (bots, booster), roles por encima del bot, ni roles iguales o superiores a tu rol más alto (salvo el dueño del servidor).
+- Cada cambio queda en el canal de logs.
+
+## Giveaways (admin en adelante)
+
+- `/giveaway crear premio duracion ganadores [descripcion] [imagen] [canal] [mencionar]` — publica el giveaway. Duración de `1m` a `60d`, de 1 a 20 ganadores. `mencionar` (activado por defecto) pinguea el rol de pings **Giveaways** de los autoroles, si está configurado.
+- Para participar se toca **🎉 Participar**. Si ya estás adentro, el bot te ofrece un botón para salir. El contador de participantes se actualiza cada pocos segundos.
+- Al terminar, el bot edita el giveaway, elige ganadores al azar entre los participantes que siguen en el servidor y los menciona en el canal.
+- **El premio no se entrega solo.** El anuncio de ganadores muestra el texto de `GIVEAWAY_CLAIM_MESSAGE` (por defecto, que abran un ticket para reclamarlo).
+- `/giveaway terminar giveaway` — lo termina ya y elige ganadores.
+- `/giveaway reroll giveaway [ganadores]` — elige ganadores nuevos de un giveaway terminado, sin repetir a los que ya ganaron.
+- `/giveaway cancelar giveaway` — lo cancela sin ganadores.
+- `/giveaway lista` — giveaways activos.
+- El parámetro `giveaway` se elige con el autocompletado.
+- Los giveaways sobreviven a los reinicios: si el bot estaba apagado cuando uno vencía, lo termina apenas vuelve.
+- Creación, cierre, reroll y cancelación quedan en el canal de logs.
+
+## Autoroles
+
+- `/setupautoroles [panel]` — admin+, publica en el canal actual el panel de idioma, el de pings o los dos.
+- **Idioma** (Español, English): un solo idioma a la vez. Elegir otro reemplaza al anterior y tocar el tuyo lo quita. Las respuestas del bot salen en el idioma elegido.
+- **Pings** (Promo, Giveaways, Partnerships, Randoms, Actualizaciones): cada botón activa o quita ese ping y el bot te muestra cuáles tenés.
+- Los roles se cargan en el `.env` (`AUTOROLE_LANG_*` y `AUTOROLE_PING_*`). Mientras estén vacíos el botón avisa que el rol no está configurado. Se pueden publicar los paneles antes: al cargar los roles y reiniciar el bot, los botones ya funcionan sin volver a publicar.
+- El bot necesita **Gestionar roles** y que su rol esté por encima de estos roles.
+- Para sumar un idioma: agregar una entrada en `AUTOROLE_LANGUAGES` (`config.py`) con su variable en el `.env`, opcionalmente sus textos en `TEXTS` (`autoroles.py`), y volver a publicar el panel de idioma.

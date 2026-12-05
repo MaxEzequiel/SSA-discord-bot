@@ -135,3 +135,78 @@ LOA_CHANNEL_ID = int(os.getenv("LOA_CHANNEL_ID"))
 LOA_ROLE_ID = int(os.getenv("LOA_ROLE_ID"))
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 LOA_IMAGE = os.path.join(PROJECT_ROOT, os.getenv("LOA_IMAGE"))
+
+
+def optional_id(name):
+    text = os.getenv(name)
+    if text:
+        return int(text)
+    return 0
+
+
+GIVEAWAY_CLAIM_MESSAGE = os.getenv(
+    "GIVEAWAY_CLAIM_MESSAGE",
+    "Abrir ticket.",
+)
+
+AUTOROLE_LANGUAGES = [
+    {
+        "key": "es",
+        "label": "Español",
+        "emoji": "🇪🇸",
+        "env": "AUTOROLE_LANG_ES",
+        "role_id": optional_id("AUTOROLE_LANG_ES"),
+    },
+    {
+        "key": "en",
+        "label": "English",
+        "emoji": "🇺🇸",
+        "env": "AUTOROLE_LANG_EN",
+        "role_id": optional_id("AUTOROLE_LANG_EN"),
+    },
+]
+
+AUTOROLE_PINGS = [
+    {
+        "key": "promo",
+        "label": "Promo",
+        "emoji": "📢",
+        "description": "Promociones",
+        "env": "AUTOROLE_PING_PROMO",
+        "role_id": optional_id("AUTOROLE_PING_PROMO"),
+    },
+    {
+        "key": "giveaways",
+        "label": "Giveaways",
+        "emoji": "🎉",
+        "description": "Giveaways nuevos",
+        "env": "AUTOROLE_PING_GIVEAWAYS",
+        "role_id": optional_id("AUTOROLE_PING_GIVEAWAYS"),
+    },
+    {
+        "key": "partnerships",
+        "label": "Partnerships",
+        "emoji": "🤝",
+        "description": "Alianzas con otros servidores",
+        "env": "AUTOROLE_PING_PARTNERSHIPS",
+        "role_id": optional_id("AUTOROLE_PING_PARTNERSHIPS"),
+    },
+    {
+        "key": "randoms",
+        "label": "Randoms",
+        "emoji": "🎲",
+        "description": "Avisos random de la comunidad",
+        "env": "AUTOROLE_PING_RANDOMS",
+        "role_id": optional_id("AUTOROLE_PING_RANDOMS"),
+    },
+    {
+        "key": "actualizaciones",
+        "label": "Actualizaciones",
+        "emoji": "🔔",
+        "description": "Novedades y cambios del servidor",
+        "env": "AUTOROLE_PING_ACTUALIZACIONES",
+        "role_id": optional_id("AUTOROLE_PING_ACTUALIZACIONES"),
+    },
+]
+
+GIVEAWAY_PING_ROLE_ID = optional_id("AUTOROLE_PING_GIVEAWAYS")
