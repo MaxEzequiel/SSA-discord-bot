@@ -114,3 +114,40 @@ Reemplaza al viejo `/addrole`. Se valida contra tu usuario del Discord normal (H
 - Los roles se cargan en el `.env` (`AUTOROLE_LANG_*` y `AUTOROLE_PING_*`). Mientras estén vacíos el botón avisa que el rol no está configurado. Se pueden publicar los paneles antes: al cargar los roles y reiniciar el bot, los botones ya funcionan sin volver a publicar.
 - El bot necesita **Gestionar roles** y que su rol esté por encima de estos roles.
 - Para sumar un idioma: agregar una entrada en `AUTOROLE_LANGUAGES` (`config.py`) con su variable en el `.env`, opcionalmente sus textos en `TEXTS` (`autoroles.py`), y volver a publicar el panel de idioma.
+
+## Postulaciones al staff
+
+- `/postulacion panel` — admin+. Publica en el canal actual (el de Staff Apply del Discord main) el panel con los requisitos, reglas y criterios y el botón **📝 Postularme**. Si ya hay un panel en ese canal lo actualiza en vez de duplicarlo.
+- `/postulacion texto` — admin+. Edita el texto del panel (acepta formato de Discord, hasta 3500 caracteres) y actualiza el panel publicado. Por defecto trae los requisitos, reglas y criterios actuales.
+- Al tocar **Postularme** el bot le manda un MD al usuario con las instrucciones y un botón **Comenzar** (tiene 10 minutos para arrancar). Después le manda las preguntas de a una:
+  - Cada pregunta tiene su tiempo límite, que se ve como cuenta regresiva. Si se termina, queda sin responder y pasa a la siguiente.
+  - **Saltear** la deja en blanco. **Cancelar postulación** corta todo sin enviar nada.
+  - Si no respondió ninguna pregunta (todas salteadas o vencidas), no se envía nada y no corre el cooldown.
+  - Si tiene los MD cerrados, el botón le avisa que los active.
+- Las respuestas llegan a `STAFF_APPLY_REVIEW_CHANNEL_ID` (servidor de staff) con los datos de la cuenta, cuánto tardó en cada respuesta y los botones **Aceptar** y **Denegar**. Si la postulación es larga se parte en varios mensajes y los botones quedan en el último. Los `@everyone` o menciones que escriba el usuario no pinguean.
+- Pueden aceptar o denegar los admin+ y quienes tengan el rol `INTERVIEW_TEAM_ROLE_ID`. Al aceptar, al usuario le llega por MD que espere a que un miembro del Interview Team se comunique con él. Al denegar no se le avisa (según las reglas, sin respuesta en 3 días está rechazada), salvo que `STAFF_APPLY_NOTIFY_DENIED=true`. El mensaje queda marcado con quién decidió y cuándo.
+- Cooldown entre postulaciones: `STAFF_APPLY_COOLDOWN` (7d por defecto, por la regla de un formulario por semana).
+- `/postulacion quitarcooldown usuario` — admin+, deja que se vuelva a postular sin esperar.
+- Si el bot se reinicia mientras alguien está respondiendo, esa postulación se pierde (no se envía ni corre el cooldown) y tiene que volver a empezar desde el panel. Los botones de Aceptar/Denegar sí siguen funcionando después de un reinicio.
+
+### Preguntas (admin+)
+
+Las preguntas no vienen cargadas: se arman desde Discord.
+
+- `/postulacion agregar tipo` — abre un formulario con la pregunta, las opciones (si el tipo las usa) y el tiempo para responder (`90s`, `5m`, `1m30s`; entre 15s y 60m, 5m por defecto). Se agrega al final.
+- `/postulacion editar pregunta [tipo]` — cambia el texto, las opciones, el tiempo o el tipo.
+- `/postulacion eliminar pregunta`
+- `/postulacion mover pregunta posicion`
+- `/postulacion lista` — todas las preguntas en orden, con tipo, tiempo y opciones.
+- `/postulacion probar` — hacés la postulación vos por MD y al final te llega cómo la vería el staff. No se envía, no se guarda y no aplica cooldown.
+- El parámetro `pregunta` se elige con el autocompletado (o escribiendo su número de orden).
+- Si se edita una pregunta mientras alguien está respondiendo, esa persona sigue con la versión que tenía al empezar.
+
+| Tipo | Cómo responde el usuario |
+| --- | --- |
+| Desarrollo | Un mensaje de texto. Si adjunta archivos se guarda el link. |
+| Número | Un mensaje con un número. Si escribe otra cosa el bot le pide un número. |
+| Opción única | Menú con las opciones (de 2 a 25, una por línea al crearla, hasta 100 caracteres cada una). |
+| Selección múltiple | Igual, pero puede marcar varias. |
+| Verdadero o falso | Dos botones. |
+| Escala | Botones con números. El rango se define al crearla (`1-10`, `1-5`, `0-10`; hasta 11 valores). |

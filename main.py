@@ -15,6 +15,7 @@ import autoroles
 import config
 import database
 import giveaways
+import staff_apply
 import transcript
 
 intents = discord.Intents.default()
@@ -1585,6 +1586,8 @@ async def on_interaction(interaction):
         await handle_giveaway_leave(interaction)
     if custom_id.startswith(autoroles.PREFIX):
         await autoroles.handle_button(interaction, custom_id)
+    if custom_id.startswith(staff_apply.PREFIX):
+        await staff_apply.handle_component(interaction, custom_id)
 
 
 @bot.event
@@ -3081,6 +3084,8 @@ async def giveaway_list(interaction):
 
 bot.tree.add_command(rank_group, guilds=COMMAND_GUILDS)
 bot.tree.add_command(giveaway_group, guilds=COMMAND_GUILDS)
+bot.tree.add_command(staff_apply.group, guilds=COMMAND_GUILDS)
+staff_apply.setup(bot, is_normal_admin)
 
 
 @bot.tree.command(name="setupautoroles", description="Publica los paneles de autoroles (idioma y pings).")

@@ -144,6 +144,35 @@ def init_database():
         "user_id INTEGER, "
         "picked_at INTEGER)"
     )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS staff_apply_questions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "position INTEGER, "
+        "kind TEXT, "
+        "text TEXT, "
+        "options TEXT, "
+        "time_limit INTEGER, "
+        "created_at INTEGER)"
+    )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS staff_applications ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "user_id INTEGER, "
+        "status TEXT, "
+        "data TEXT, "
+        "started_at INTEGER, "
+        "submitted_at INTEGER, "
+        "channel_id INTEGER, "
+        "message_id INTEGER, "
+        "decided_by INTEGER, "
+        "decided_at INTEGER, "
+        "cooldown_ignored INTEGER DEFAULT 0)"
+    )
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS staff_apply_settings ("
+        "key TEXT PRIMARY KEY, "
+        "value TEXT)"
+    )
     connection.commit()
 
 
@@ -666,3 +695,135 @@ def get_giveaway_winners(giveaway_id):
     for row in cursor.fetchall():
         user_ids.append(row["user_id"])
     return user_ids
+
+
+def get_apply_questions():
+    cursor = connection.cursor()
+    cursor.execute("SELECT * FROM staff_apply_questions ORDER BY position ASC, id ASC")
+    return cursor.fetchall()
+
+
+def get_apply_question(question_id):
+    cursor = connection.cursor()
+    cursor.execute("SELECT * FROM staff_apply_questions WHERE id = ?", (question_id,))
+    return cursor.fetchone()
+
+
+def add_apply_question(kind, text, options, time_limit, created_at):
+    cursor = connection.cursor()
+    cursor.execute("SELECT MAX(position) AS max_position FROM staff_apply_questions")
+    row = cursor.fetchone()
+    position = 1
+    if row["max_position"] is not None:
+        position = row["max_position"] + 1
+    cursor.execute(
+        "INSERT INTO staff_apply_questions (position, kind, text, options, time_limit, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (position, kind, text, options, time_limit, created_at),
+    )
+    connection.commit()
+    return cursor.lastrowid
+
+
+def update_apply_question(question_id, kind, text, options, time_limit):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE staff_apply_questions SET kind = ?, text = ?, options = ?, time_limit = ? WHERE id = ?",
+        (kind, text, options, time_limit, question_id),
+    )
+    connection.commit()
+
+
+def save_apply_question_order(question_ids):
+    cursor = connection.cursor()
+    for index, question_id in enumerate(question_ids):
+        cursor.execute(
+            "UPDATE staff_apply_questions SET position = ? WHERE id = ?",
+            (index + 1, question_id),
+        )
+    connection.commit()
+
+
+def delete_apply_question(question_id):
+    cursor = connection.cursor()
+    cursor.execute("DELETE FROM staff_apply_questions WHERE id = ?", (question_id,))
+    connection.commit()
+    remaining = []
+    for row in get_apply_questions():
+        remaining.append(row["id"])
+    save_apply_question_order(remaining)
+
+
+def create_staff_application(user_id, data, started_at, submitted_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT INTO staff_applications (user_id, status, data, started_at, submitted_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (user_id, "pendiente", data, started_at, submitted_at),
+    )
+    connection.commit()
+    return cursor.lastrowid
+
+
+def set_staff_application_message(application_id, channel_id, message_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE staff_applications SET channel_id = ?, message_id = ? WHERE id = ?",
+        (channel_id, message_id, application_id),
+    )
+    connection.commit()
+
+
+def get_staff_application(application_id):
+    cursor = connection.cursor()
+    cursor.execute("SELECT * FROM staff_applications WHERE id = ?", (application_id,))
+    return cursor.fetchone()
+
+
+def decide_staff_application(application_id, status, decided_by, decided_at):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE staff_applications SET status = ?, decided_by = ?, decided_at = ? "
+        "WHERE id = ? AND status = ?",
+        (status, decided_by, decided_at, application_id, "pendiente"),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def get_last_staff_application_time(user_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "SELECT MAX(submitted_at) AS last_at FROM staff_applications "
+        "WHERE user_id = ? AND cooldown_ignored = 0",
+        (user_id,),
+    )
+    return cursor.fetchone()["last_at"]
+
+
+def clear_staff_application_cooldown(user_id):
+    cursor = connection.cursor()
+    cursor.execute(
+        "UPDATE staff_applications SET cooldown_ignored = 1 WHERE user_id = ? AND cooldown_ignored = 0",
+        (user_id,),
+    )
+    connection.commit()
+    return cursor.rowcount > 0
+
+
+def get_staff_apply_setting(key):
+    cursor = connection.cursor()
+    cursor.execute("SELECT value FROM staff_apply_settings WHERE key = ?", (key,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return row["value"]
+
+
+def set_staff_apply_setting(key, value):
+    cursor = connection.cursor()
+    cursor.execute(
+        "INSERT OR REPLACE INTO staff_apply_settings (key, value) VALUES (?, ?)",
+        (key, value),
+    )
+    connection.commit()
